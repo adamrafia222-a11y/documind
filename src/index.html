@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DocuMind AI · Votre espace documentaire</title><link rel="stylesheet" href="styles.css"><script src="app.js" defer></script></head>
+<body>
+<div id="auth-overlay" class="auth hidden">
+ <div class="auth-card">
+  <div class="brand"><span class="brand-icon">D<span>·</span></span><span>Docu<span style="font-weight:750">Mind</span><span class="brand-ai"> AI</span></span></div>
+  <h1>Bienvenue<span style="color:var(--teal)">.</span></h1>
+  <p class="muted" style="margin:0">Connectez-vous pour conserver l’historique de vos documents, ou continuez en invité.</p>
+  <div class="auth-tabs" role="tablist"><button type="button" role="tab" id="tab-login" aria-selected="true">Connexion</button><button type="button" role="tab" id="tab-register" aria-selected="false">Créer un compte</button></div>
+  <form id="auth-form" novalidate>
+   <label id="auth-name-label" for="auth-name" class="hidden">Nom</label><input id="auth-name" class="hidden" autocomplete="name" maxlength="80">
+   <label for="auth-email">E-mail</label><input id="auth-email" type="email" autocomplete="email" required>
+   <label for="auth-password">Mot de passe</label><input id="auth-password" type="password" autocomplete="current-password" required>
+   <small class="muted" id="auth-hint"></small>
+   <div id="auth-error" class="error hidden" role="alert"></div>
+   <button id="auth-submit" class="primary" type="submit">Se connecter <span>→</span></button>
+  </form>
+  <button id="auth-guest" class="auth-guest" type="button">Continuer en invité (rien n’est enregistré)</button>
+ </div>
+</div>
+<aside class="sidebar">
+ <a class="brand" href="./"><span class="brand-icon">D<span>·</span></span><span>Docu<span style="font-weight:750">Mind</span><span class="brand-ai">AI</span></span></a>
+ <div class="workspace"><span class="workspace-icon">L</span><span>Espace local<small>Votre poste de travail</small></span><span class="online" title="Serveur local"></span></div>
+ <button class="new-button" id="new-document"><span>＋</span> Nouveau document</button>
+ <div class="side-label">DOCUMENTS RÉCENTS <button id="refresh-history" aria-label="Actualiser l’historique">↻</button></div>
+ <div id="history" class="history"><p class="muted">Aucun document pour le moment.</p></div>
+ <div class="side-bottom"><div class="user-chip"><span class="local-mark">●</span><div id="user-label">Invité<small>Rien n’est enregistré</small></div><button id="auth-toggle" type="button">Connexion</button></div></div>
+</aside>
+<main>
+ <header class="topbar"><span>Espace de traitement <span class="crumb">/</span> <strong id="breadcrumb">Nouveau document</strong></span><span class="version">YOLO + OCR · local</span></header>
+ <div class="content">
+  <section id="upload-view">
+   <div class="eyebrow"><span></span> EXTRACTION DOCUMENTAIRE</div>
+   <h1>Du document aux données<span>.</span></h1>
+   <p class="intro">Importez une facture, un reçu, un chèque ou un contrat de prêt. Retrouvez les informations extraites,<br class="desktop"> leurs alertes et un export CSV prêt à télécharger.</p>
+   <p class="muted">Tout est lu en local : le document n’est envoyé à aucun service externe.</p>
+   <form id="upload-form">
+    <div class="dropzone" id="dropzone">
+     <div class="file-symbol"><svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M14 5h14l9 9v27H11V5h3Z" stroke="currentColor" stroke-width="2"/><path d="M27 5v10h10M17 24h14M17 30h10" stroke="currentColor" stroke-width="2"/></svg></div>
+     <h2 id="drop-title">Déposez votre document ici</h2>
+     <p id="file-info">ou choisissez un fichier sur votre ordinateur</p>
+     <label class="file-picker" for="file">Choisir un document <span>↗</span></label>
+     <input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff" class="sr-only">
+     <small>PDF, PNG, JPEG, WebP, BMP, TIFF · <span id="max-mb">20</span> Mo maximum</small>
+    </div>
+    <div class="options"><div><label for="doc-type">Type de document</label><select id="doc-type"><option value="auto">Détection automatique</option><option value="invoice">Facture</option><option value="receipt">Reçu / ticket</option><option value="cheque">Chèque</option><option value="contract">Contrat de prêt</option></select></div></div>
+    <p id="models-note" class="models-note hidden"></p>
+    <div id="upload-error" class="error hidden" role="alert"></div>
+    <div class="form-bottom"><span>Un résultat vérifiable, avec les informations manquantes signalées.</span><button id="submit" class="primary" type="submit" disabled>Analyser le document <span>→</span></button></div>
+   </form>
+   <div class="feature-grid"><article><span class="feature-number">01</span><h3>Lire & structurer</h3><p>Champs détectés par YOLO, lus par plusieurs moteurs OCR, et lignes d’articles.</p></article><article><span class="feature-number">02</span><h3>Vérifier les alertes</h3><p>Totaux, dates, IBAN, signatures : les incohérences sont signalées, jamais corrigées en silence.</p></article><article><span class="feature-number">03</span><h3>Exporter simplement</h3><p>Récupérez les données en JSON et en CSV (un fichier par type de document).</p></article></div>
+  </section>
+  <section id="progress-view" class="hidden" aria-live="polite">
+   <div class="eyebrow">TRAITEMENT DU DOCUMENT</div><h1>Votre document prend forme<span>.</span></h1>
+   <div class="progress-card"><div class="spinner"></div><h2 id="progress-name"></h2><p id="progress-message">En attente…</p><div class="steps"><span id="step-upload">01 · Importé</span><span id="step-analysis">02 · Détection & OCR</span><span id="step-export">03 · Vérifications</span></div><p class="muted">Le premier lancement peut être plus long : les modèles doivent être chargés.</p></div>
+   <div id="progress-error" class="error hidden" role="alert"></div><button id="back-after-error" class="secondary hidden">Revenir au dépôt</button>
+  </section>
+  <section id="result-view" class="hidden">
+   <div class="result-heading"><div><div class="eyebrow">RÉSULTAT D’EXTRACTION</div><h1 id="result-title">Document analysé</h1><p class="intro" id="document-id"></p></div><div class="downloads"><a id="download-json" class="secondary" href="#">↓ JSON</a><a id="download-csv" class="primary" href="#">↓ CSV</a></div></div>
+   <div class="review-banner"><strong id="review-status">À vérifier</strong><span>Contrôlez les valeurs avec le document original avant de les utiliser.</span></div>
+   <div class="metrics"><div><small>TYPE DE DOCUMENT</small><strong id="metric-type">—</strong></div><div><small>PAGES TRAITÉES</small><strong id="metric-pages">—</strong></div><div><small>LIGNES EXTRAITES</small><strong id="metric-lines">—</strong></div><div><small id="metric-total-label">TOTAL</small><strong id="metric-total">—</strong></div></div>
+   <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-tab="fields">Informations</button><button role="tab" aria-selected="false" data-tab="articles">Articles <span id="article-count">0</span></button><button role="tab" aria-selected="false" data-tab="alerts">Alertes <span id="alert-count">0</span></button><button role="tab" aria-selected="false" data-tab="json">JSON</button></div>
+   <div id="tab-fields" class="tab-panel"><div class="split"><section class="panel"><div class="panel-title"><h2>Champs extraits</h2><span>— = non extrait</span></div><div id="amounts-form"><dl id="fields-list"></dl></div></section><section class="panel preview"><div class="panel-title"><h2>Document original</h2><a id="open-source" target="_blank" rel="noopener" class="hidden">Ouvrir ↗</a></div><div id="source-preview"></div></section></div></div>
+   <div id="tab-articles" class="tab-panel hidden panel"><div class="panel-title"><h2>Articles et prestations</h2><span>Valeurs OCR à vérifier</span></div><div class="table-scroll"><table id="articles-table"></table></div></div>
+   <div id="tab-alerts" class="tab-panel hidden panel"><div class="panel-title"><h2>Points à vérifier</h2></div><ul id="alerts-list"></ul><p class="note" id="checks-note"></p><p class="note">Une alerte n’est pas un score de précision. Une sortie sans erreur technique ne garantit pas des données exactes.</p></div>
+   <div id="tab-json" class="tab-panel hidden panel"><div class="panel-title"><h2>Données structurées</h2><button id="copy-json" class="text-button">Copier le JSON</button></div><pre id="json-output" dir="ltr"></pre></div>
+   <div class="result-footer"><span>Les informations absentes ne sont pas inventées.</span></div>
+  </section>
+ </div>
+ <footer class="footer">DocuMind AI <span>Interface locale · YOLO + OCR · Revue humaine requise</span></footer>
+</main>
+</body></html>

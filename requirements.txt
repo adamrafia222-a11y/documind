@@ -1,4 +1,4 @@
-# DocuMind - ONE requirements file for everything (API, models, receipt / cheque / contract detectors, OCR training, Streamlit front end).
+# DocuMind - ONE requirements file for everything (API + web front end, PostgreSQL, models, receipt / cheque / contract detectors, OCR training).
 #   pip install -r requirements.txt
 # Install it in the environment that has the GPU build of PyTorch (e.g. pytorch_gpu): ultralytics and transformers use that PyTorch.
 # Not a pip package: the Tesseract program itself (Windows: https://github.com/UB-Mannheim/tesseract/wiki, then set TESSERACT_CMD if it is not on the PATH).
@@ -13,6 +13,9 @@ pytesseract>=0.3.10
 pymupdf>=1.24
 tqdm>=4.66
 pillow>=10.1
+
+# ---- PostgreSQL (accounts, sessions, history). The server itself: `docker compose up -d` (see docker-compose.yml) or any PostgreSQL 13+.
+psycopg[binary,pool]>=3.1
 
 # ---- OpenCV: ONE package only. ultralytics installs opencv-python itself, so opencv-python-headless (the old requirements.txt) is NOT listed:
 #      having both makes `import cv2` unreliable. On a server WITHOUT ultralytics, use opencv-python-headless>=4.9 instead of this line.
@@ -29,14 +32,11 @@ tokenizers>=0.20.3,<0.22
 sentencepiece>=0.1.99       # tokenizer of microsoft/trocr-small-printed
 accelerate>=0.26
 tiktoken>=0.7.0             # fallback tokenizer path for TrOCR on Windows
-protobuf>=7.36.1,<8         # sentencepiece 0.2.3 expects a matching runtime/gencode version (Streamlit 1.67 accepts protobuf < 8)
-
-# ---- Streamlit front end (streamlit_app.py); altair, used by its dashboard chart, comes with it
-streamlit>=1.30
-requests                    # the "API server" mode of the front end
+protobuf>=7.36.1,<8         # sentencepiece 0.2.3 expects a matching runtime/gencode version
 
 # ---- only to run the tests (pytest tests/): uncomment if you want them
 # pytest
 # httpx
 # nbformat
 # ipython
+# pgserver            # tests that need PostgreSQL start a throw-away server with it (or set DOCUMIND_TEST_DATABASE_URL)

@@ -4,12 +4,15 @@ from __future__ import annotations
 import io
 import time
 import zipfile
+from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+import psycopg
+import psycopg_pool
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from ..config import MAX_UPLOAD_MB
@@ -26,8 +29,24 @@ class _NoCacheStatic(StaticFiles):
         resp.headers["Cache-Control"] = "no-cache"
         return resp
 
-app = FastAPI(title="DocuMind AI - extraction API", version="1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        accounts.init_db()                       # connects to PostgreSQL and creates the tables if they do not exist yet
+    except Exception as exc:                     # the extraction still works without it: sign-in and history answer 503 until the database is back
+        print(f"WARNING: PostgreSQL is not reachable ({type(exc).__name__}). Check DATABASE_URL and that the server is running (docker compose up -d).")
+    yield
+    accounts.close_db()
+
+
+app = FastAPI(title="DocuMind AI - extraction API", version="1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+@app.exception_handler(psycopg.OperationalError)
+@app.exception_handler(psycopg_pool.PoolTimeout)
+async def _database_down(_request: Request, _exc: Exception):
+    return JSONResponse({"detail": "The database (PostgreSQL) is not reachable. Check DATABASE_URL and that the server is running."}, status_code=503)
 
 app.include_router(accounts.router)
 
@@ -54,7 +73,12 @@ def _run(data: bytes, filename: str, doc_type: str) -> dict:
 @app.get("/health")
 def health():
     av = _service.available()
-    return {"status": "ok", "model_present": any(av.values()), "models": av, "model_loaded": _service.invoice_loaded}
+    try:
+        accounts.q("SELECT 1")
+        database = "ok"
+    except Exception:
+        database = "unreachable"
+    return {"status": "ok", "model_present": any(av.values()), "models": av, "model_loaded": _service.invoice_loaded, "database": database}
 
 
 @app.get("/model")
@@ -134,7 +158,7 @@ if _FRONTEND.is_dir():
     @app.get("/", include_in_schema=False)
     def root():
         return RedirectResponse("/app/")
-else:                                                                   # no HTML page (the Streamlit front end is used): the root address shows the API documentation
+else:                                                                   # no HTML page: the root address shows the API documentation
     @app.get("/", include_in_schema=False)
     def root():
         return RedirectResponse("/docs")

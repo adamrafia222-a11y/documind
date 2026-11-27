@@ -24,12 +24,14 @@ documind_backend/
 │   ├── data/                     loader.py, labeling.py, prepare_invoices.py (STEP 1), inspect_dataset.py ...
 │   ├── training/                 train_invoices.py (STEP 2), splits.py, compare_reconstruct.py ...
 │   ├── inference/                extractor.py, invoice_yolo.py, postprocess.py (line items), export.py, cli.py
-│   └── api/                      main.py (FastAPI)
+│   └── api/                      main.py (FastAPI), accounts.py (accounts, sessions, history in PostgreSQL)
+├── src/              the web front end (index.html, app.js, styles.css), served by the API at /app/
 ├── models/           invoices_yolo.pt, receipts_yolo.pt, cheques_yolo.pt, contracts_yolo.pt
 ├── reports/          invoices_report.json (scores per field) ...
-├── scripts/          make_toy_data.py
+├── scripts/          make_toy_data.py, migrate_sqlite_to_postgres.py (old data/documind.db -> PostgreSQL)
 ├── tests/            unit tests
-├── .env.example      copy to .env (Tesseract path, OCR language)
+├── docker-compose.yml  a PostgreSQL server for the project (docker compose up -d)
+├── .env.example      copy to .env (Tesseract path, OCR language, DATABASE_URL)
 └── requirements.txt
 ```
 
@@ -40,6 +42,9 @@ documind_backend/
    Ubuntu: `sudo apt install tesseract-ocr tesseract-ocr-fra`
 3. `python -m venv .venv`, activate it, then `pip install -r requirements.txt`
 4. Copy `.env.example` to `.env` and set `TESSERACT_CMD` (Windows).
+5. PostgreSQL (accounts, sessions and history): `docker compose up -d` starts a server that matches the default `DATABASE_URL`
+   (`postgresql://documind:documind@localhost:5432/documind`). Any PostgreSQL 13+ works: put its address in `DATABASE_URL` in `.env`.
+   The tables are created by the API the first time it starts. Coming from the old SQLite version? See "Database (PostgreSQL)" below.
 
 ## Run (all commands from the project root)
 **Invoices with FATURA (YOLO detector)**
@@ -64,7 +69,7 @@ python -m documind.data.prepare_invoices --fatura data/toy --raw-out data/raw/in
 
 **Use the model**
 ```
-uvicorn documind.api.main:app --reload --port 8000          # http://localhost:8000/docs
+uvicorn documind.api.main:app --reload --port 8000          # web page http://localhost:8000/app/   |   API docs http://localhost:8000/docs
 python -m documind.inference.cli invoice1.jpg scan.pdf -o result.csv
 ```
 API: `POST /extract?format=json|csv&doc_type=auto|invoice|receipt` (one file), `POST /extract/batch` (many files -> one CSV per document type), `GET /health`, `GET /model`.
@@ -211,37 +216,45 @@ Contracts get the same two stages (stage B only with `DOCUMIND_RECONSTRUCT=on`):
 Contracts: `python -m documind.training.compare_reconstruct --type contract --data data/raw/contracts --n 60 --photo`.
 Measure the gain on your own files: `python -m documind.training.compare_reconstruct --data data/raw/FATURA --n 60 --photo` (runs the real pipeline three ways: off, auto = picture only, on = picture + words).
 
-### Front end with Streamlit (sign in, dashboard, history, profile)
+### Web front end (sign in, upload, result, history)
 
 ```
-pip install -r requirements-streamlit.txt
-streamlit run streamlit_app.py                     # opens http://localhost:8501
+docker compose up -d                                 # PostgreSQL (once; it restarts with the computer)
+uvicorn documind.api.main:app --port 8000            # opens nothing by itself: go to http://localhost:8000/app/
 ```
-A dark, animated interface (gradient background, a document being scanned on the sign-in page, count-up numbers, confidence rings, a reading animation; CSS only: no CDN, no font to
-download, `prefers-reduced-motion` switches it off): drifting blurred light behind everything, shimmering titles, a sheen sweeping over the main buttons, a rotating word
-(invoice / receipt / cheque / contract) in the sign-in headline, confetti when documents were read, cards and lists that slide in one after the other, and on the dashboard numbers that
-count up, lines that draw themselves, donut segments that sweep round, bars that grow or rise and a heat map that fades in diagonally. Pages:
+The page is plain HTML + CSS + JavaScript in `src/` (no build step, no CDN, no framework), served by the same FastAPI server as the API, so there is only one thing to start.
+Its look comes from the `test` project's "Document AI" interface; its language is French. The pages:
 
-* **Sign in / Create account / Continue as a guest.** Accounts use the same SQLite database as the API (`data/documind.db`, salted PBKDF2 hashes, session tokens), so the API and this
-  page share the accounts. A guest can read documents but nothing is saved.
-* **Dashboard** (the landing page after signing in). Four animated KPI cards (documents in the last 7 / 30 / 90 days with a sparkline and the change against the previous period,
-  average confidence, average time, share of documents that need a look), documents per day stacked by type (interactive: tooltips), share by type (donut), how sure the readings were
-  (histogram, red / amber / green), the fields read with the least confidence, warning rate and average time by type, the checks that fail most (with plain names such as "Amount in
-  figures ≠ amount in words"), a weekday × hour heat map of when you read documents, and the latest documents (open one in the History). Statistics come from `GET /stats`.
-* **Read documents.** Drop invoices, receipts, cheques and contracts (JPG, PNG, PDF, several at once): the type is found (or chosen), the fields are drawn on the picture (a value wrapped
-  over two lines gets one box per line), the checks and warnings are listed, and you get **one CSV per document type** (`invoices.csv`, `receipts.csv`, `cheques.csv`, `contracts.csv`,
-  never merged) plus a zip. "Read as ..." buttons read a document again as another type. One bad file does not stop the others.
-* **History.** Every reading of your account, newest first: numbers, filters (type, file name, only with warnings), open a document to see it again with its stored picture and boxes, delete
-  it (the picture too), export the filtered documents as CSV (one file per type).
-* **Profile.** Avatar, member since, statistics (documents, average confidence and time, how many had warnings, most read type, activity of the last 30 days, split by type), edit the name,
-  change the password (the other sessions are signed out), download all your data as a zip, delete the account (password required; history and pictures are removed).
+* **Sign in / Create account / Continue as a guest.** A guest can read documents but nothing is saved; the history, and the sign-in itself, need PostgreSQL.
+* **Upload.** Drop a JPG, PNG or PDF, keep *Détection automatique* or force a type (invoice / receipt / cheque / contract; a type whose model file is missing is greyed out).
+* **Result.** Type and totals, the fields with a confidence badge, the line items, the alerts (failed checks), the raw JSON, `JSON` and `CSV` downloads (one CSV per document type, never merged).
+  For a picture, every field is drawn as a box on the original page; hover a field in the list to light up its box.
+* **History** (signed in). The sidebar lists your readings, newest first, with the type and the number of alerts; open one to see it again with its stored picture, or delete it (the picture too).
 
-Where it runs (sign-in page, "Connection"): **This computer** loads the models and the accounts inside the Streamlit process (nothing else to start), **API server** talks to the FastAPI
-server (`uvicorn documind.api.main:app`). New API endpoints for this: `PATCH /auth/me`, `POST /auth/password`, `POST /auth/delete`, `GET /stats`; `/history` also returns `n_warnings`.
-Files: `streamlit_app.py`, `documind/ui/views.py` (the pages), `documind/ui/theme.py` (the look), `documind/ui/backend.py` (the two backends, same behaviour: one test scenario runs on both),
-`documind/ui/helpers.py` (reading, drawing, CSV, history filters), `.streamlit/config.toml` (dark theme, 50 MB upload limit).
-Limits: you stay signed in only as long as the browser tab session lives (reloading the page asks for the password again); the look was checked by tests (well-formed HTML, escaped text,
-every animation defined), not by eye in every browser.
+What the page does NOT have (compared with the old Streamlit version, which was removed): the statistics dashboard and the profile page (rename, change password, download my data, delete the account).
+The API endpoints behind them are still there (`GET /stats`, `PATCH /auth/me`, `POST /auth/password`, `POST /auth/delete`, `GET /dataset/export`) and can be given a page in `src/` later.
+The "test" project's own extras (Gemini extraction, RAG assistant, invoice corrections, PDF report) belong to its backend and are not part of DocuMind.
+
+### Database (PostgreSQL)
+
+Accounts, sessions and the history of every reading are in PostgreSQL (`documind/api/accounts.py`, psycopg 3 with a connection pool). The scanned pictures stay as files in `data/scans/<user id>/`;
+the database stores their path relative to that folder, so it stays valid when the project moves to another computer.
+```
+DATABASE_URL=postgresql://documind:documind@localhost:5432/documind        # in .env; this is also the default
+```
+Tables: `users`, `sessions`, `history` (the whole reading is one `JSONB` column; deleting an account removes its sessions and history by `ON DELETE CASCADE`). They are created on the first start.
+If PostgreSQL is not running the API still starts and still reads documents, but sign-in and history answer `503`, and `GET /health` shows `"database": "unreachable"`.
+
+**Keeping the data of the old SQLite version** (`data/documind.db`), once:
+```
+python -m scripts.migrate_sqlite_to_postgres --dry-run     # reads and checks everything, writes nothing
+python -m scripts.migrate_sqlite_to_postgres               # copies users, sessions and history in one transaction; ids and passwords are kept
+```
+Options: `--sqlite other.db`, `--database-url postgresql://...`, `--scans data/scans`, `--force` (merge into a database that already has users; existing ids are skipped).
+The old file is only read. Scan paths written by the old version were absolute paths of the computer that made them: they are re-linked by file name to `data/scans/<user id>/`.
+
+**Tests** that touch accounts or history need PostgreSQL: set `DOCUMIND_TEST_DATABASE_URL` to an empty database that may be written to, or `pip install pgserver` and a throw-away server is started for the test session.
+Every test works in its own schema, which is dropped afterwards.
 
 ### Several document types in one app (invoice + receipt + cheque + contract)
 Each type keeps its own model and its own CSV columns; they are never merged.
@@ -253,7 +266,7 @@ picture / PDF -> router (page shape + key words, or the type chosen in the web p
 ```
 * `POST /extract?doc_type=auto|invoice|receipt|cheque|contract` (default `auto`); the answer has `doc_type`, `doc_type_source` (auto / manual), `columns`.
 * `POST /extract/batch` -> one CSV per type: a plain `invoices.csv` / `receipts.csv` / `cheques.csv` if the batch has one type, `extractions.zip` with one csv per type if it has several.
-* Web page: "Document type" selector (Auto-detect by default), a type badge on every document, "Read as ... instead" if the
+* Web page: "Type de document" selector (Auto-detect by default), a type badge on every document, "Read as ... instead" if the
   router guessed wrong, and `CSV (per type)` downloads `invoices.csv`, `receipts.csv`, `cheques.csv` and `contracts.csv` separately. History and the dataset export
   (`dataset_invoices.csv`, `dataset_receipts.csv`, `dataset_cheques.csv`, `dataset_contracts.csv`) are split the same way.
 * A type whose model file is missing is simply not offered: with only the invoice model installed, everything goes to the invoice extractor.

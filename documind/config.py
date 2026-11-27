@@ -47,6 +47,11 @@ OCR_LANG = os.getenv("OCR_LANG", "eng+fra")
 # 6 = one uniform block of text, 11 = sparse text. Try both on your own documents.
 OCR_PSM = int(os.getenv("OCR_PSM", "6"))
 
+# ------------------------------------------------------------------ database
+# PostgreSQL holds the accounts, the sessions and the history of every reading (the scanned files stay in data/scans/).
+# Format: postgresql://USER:PASSWORD@HOST:PORT/DATABASE   (the docker-compose.yml of the project starts a matching server)
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://documind:documind@localhost:5432/documind")
+
 # ---------------------------------------------------------------- model / API
 BACKGROUND_LABEL = "O"          # words that belong to no annotated field
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))

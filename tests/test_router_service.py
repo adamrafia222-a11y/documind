@@ -70,16 +70,13 @@ class FakeInvoice:
 
 
 @pytest.fixture()
-def client(monkeypatch, tmp_path):
+def client(monkeypatch, tmp_path, pg_accounts):
     monkeypatch.setattr(receipts, "_model", FakeYolo())
     monkeypatch.setattr(receipts, "model_available", lambda path=receipts.MODEL_PATH: True)
     monkeypatch.setattr(receipts, "ocr_box", lambda img, xyxy, **kw: OCR_TEXT[tuple(int(v) for v in xyxy)])
     monkeypatch.setattr(service.DocumentService, "available", lambda self: {"invoice": True, "receipt": True, "cheque": False, "contract": False})
     monkeypatch.setattr(service.DocumentService, "invoice", lambda self: FakeInvoice())
     monkeypatch.setattr(router, "quick_text", lambda img, max_side=1400: "invoice bill to unit price" if img.shape[0] / img.shape[1] < 1.6 else "cashier merci visa")
-    monkeypatch.setattr(accounts, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(accounts, "DB", tmp_path / "documind.db")
-    monkeypatch.setattr(accounts, "SCANS", tmp_path / "scans")
     return TestClient(main.app)
 
 

@@ -199,7 +199,7 @@ class FakeContractYolo:
 
 
 @pytest.fixture()
-def client(monkeypatch, tmp_path):
+def client(monkeypatch, tmp_path, pg_accounts):
     by_box = {}
     for n, b in CONTRACT_BOXES:
         by_box[tuple(b)] = {"lender_name": "Banque Atlas", "amount": "100 000,00" if b[0] == 300 else "MAD"}.get(n, CONTRACT_TEXT.get(n, ""))
@@ -221,9 +221,6 @@ def client(monkeypatch, tmp_path):
         return "contrat preteur emprunteur soussignes article 1 taeg mensualites" if w == 600 else "payez contre ce cheque a l'ordre de" if img.shape[0] / w < 0.65 else \
             "invoice bill to unit price" if img.shape[0] / w < 1.6 else "cashier merci visa"
     monkeypatch.setattr(router, "quick_text", words)
-    monkeypatch.setattr(accounts, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(accounts, "DB", tmp_path / "documind.db")
-    monkeypatch.setattr(accounts, "SCANS", tmp_path / "scans")
     return TestClient(main.app)
 
 

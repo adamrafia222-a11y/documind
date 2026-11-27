@@ -155,7 +155,7 @@ class FakeChequeYolo:
 
 
 @pytest.fixture()
-def client(monkeypatch, tmp_path):
+def client(monkeypatch, tmp_path, pg_accounts):
     by_box = {tuple(b): CHEQUE_TEXT.get(k, "") for k, b in CHEQUE_BOXES.items()}
     monkeypatch.setattr(cheques, "_model", FakeChequeYolo())
     monkeypatch.setattr(cheques, "model_available", lambda path=cheques.MODEL_PATH: True)
@@ -170,9 +170,6 @@ def client(monkeypatch, tmp_path):
         ratio = img.shape[0] / img.shape[1]
         return "payez contre ce cheque a l'ordre de signature" if ratio < 0.65 else "invoice bill to unit price" if ratio < 1.6 else "cashier merci visa"
     monkeypatch.setattr(router, "quick_text", words)
-    monkeypatch.setattr(accounts, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(accounts, "DB", tmp_path / "documind.db")
-    monkeypatch.setattr(accounts, "SCANS", tmp_path / "scans")
     return TestClient(main.app)
 
 

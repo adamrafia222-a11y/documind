@@ -97,10 +97,6 @@ def test_amount_words_line_is_located_even_when_only_a_fragment_was_read():
     assert "amount_words" in f and f["amount_words"]["box"][1] < 126 and f["amount_words"]["box"][3] > 148 and f["amount_words"]["box"][2] <= f["amount_digits"]["box"][0]
 
 
-def test_streamlit_app_does_not_import_torch_itself():
-    """Importing torch at the top of the app changed the DLL load order ("OMP: Error #15" on Windows + Anaconda)."""
-    src = (Path(__file__).parent.parent / "streamlit_app.py").read_text(encoding="utf-8")
-    assert "import torch" not in src and 'sys.modules.get("torch")' in src
 
 
 def test_swapped_payee_and_amount_words_labels_are_put_right():

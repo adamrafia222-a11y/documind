@@ -1,12 +1,8 @@
-[server]
-maxUploadSize = 50          # MB per file
-
-[browser]
-gatherUsageStats = false
-
+# Put this file at the root of documind_backend (next to streamlit_app.py): it forces the light base so the widgets match the paper page.
 [theme]
-base = "dark"
-primaryColor = "#8b5cf6"
-backgroundColor = "#080d1c"
-secondaryBackgroundColor = "#101831"
-textColor = "#e8ecff"
+base = "light"
+primaryColor = "#6b7f00"
+backgroundColor = "#f2f1ec"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#14150f"
+font = "sans serif"

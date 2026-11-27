@@ -10,10 +10,7 @@ from documind.api import accounts, main
 
 
 @pytest.fixture()
-def client(monkeypatch, tmp_path):
-    monkeypatch.setattr(accounts, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(accounts, "DB", tmp_path / "documind.db")
-    monkeypatch.setattr(accounts, "SCANS", tmp_path / "scans")
+def client(monkeypatch, tmp_path, pg_accounts):
     return TestClient(main.app)
 
 
