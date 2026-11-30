@@ -339,3 +339,23 @@ def fill_missing(fields: list[dict], words: list[dict], page: int = 1, classes: 
                 if want(k) and not any(o["label"] == k for o in out):
                     out.append(_hit(k, got[0], got[1], page))
     return sorted(out, key=lambda f: (f["bbox"][1], f["bbox"][0]))
+
+
+def repair_dates(fields: list[dict]) -> list[str]:
+    """The year of the invoice date and of the due date are normally the same year or the next one. When one is read with an impossible year
+    ("03. 07. 2225") and a one-digit change gives the year of the other date (2025), the year is restored. -> what was repaired (the screen shows it)."""
+    by = {f["label"]: f for f in fields if f["label"] in ("DATE", "DUE_DATE")}
+    if len(by) < 2:
+        return []
+    year = lambda f: (m := re.search(r"(?<!\d)(\d{4})(?!\d)", f["text"])) and m
+    ya, yb = year(by["DATE"]), year(by["DUE_DATE"])
+    if not ya or not yb:
+        return []
+    ok = lambda y: 1990 <= int(y) <= 2100
+    out = []
+    for bad, good, name in ((ya, yb, "DATE"), (yb, ya, "DUE_DATE")):
+        if not ok(bad[1]) and ok(good[1]) and sum(x != y for x, y in zip(bad[1], good[1])) == 1:
+            f = by[name]
+            f["text"] = f["text"][:bad.start(1)] + good[1] + f["text"][bad.end(1):]
+            out.append(f"{name}: year {bad[1]} -> {good[1]} (the other date has it)")
+    return out

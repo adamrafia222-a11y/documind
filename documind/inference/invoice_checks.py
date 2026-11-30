@@ -40,7 +40,7 @@ def _month(name: str) -> int | None:
 
 def parse_date(text: str) -> date | None:
     """A calendar date inside a text: 18/09/2025, 2025-09-18, 18-Sep-2025, 18 septembre 2025, Sep 18, 2025. Day first when it is ambiguous. None if there is none or it is not real."""
-    t = _fold(text or "")
+    t = re.sub(r"(?<=\d)\s*([/\-.])\s*(?=\d)", r"\1", _fold(text or ""))                  # "17. 07. 2025" -> "17.07.2025"
     try:
         if (m := re.search(r"\b(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})\b", t)):
             return date(int(m[1]), int(m[2]), int(m[3]))
@@ -120,8 +120,10 @@ def run_checks(fields: list[dict], items: list[dict] | None = None, items_check:
     isum = items_check.get("items_sum")
     if items and isum is not None and (sub is not None or tot is not None):
         ok = any(x is not None and abs(isum - x) <= tol(x) for x in (sub, tot, (sub + tax) if sub is not None and tax is not None else None))
-        checks["items_sum"] = bool(ok)
-        if not ok:
+        if not ok and sub is None and tot is not None and isum <= tot + tol(tot):          # no subtotal was read: the tax / shipping printed under the rows make the total bigger than their sum
+            ok = None
+        checks["items_sum"] = None if ok is None else bool(ok)
+        if ok is False:
             why["items_sum"] = f"The line items add up to {isum:,.2f}, the invoice prints a subtotal of {sub:,.2f}" if sub is not None else f"The line items add up to {isum:,.2f}, the invoice prints a total of {tot:,.2f}"
             why["items_sum"] += ": a row may be missing or misread."
 
@@ -140,7 +142,8 @@ def run_checks(fields: list[dict], items: list[dict] | None = None, items_check:
     # tax rate
     if sub and tax is not None and sub > 0:
         rate = 100.0 * tax / sub
-        listed = [r for it in items for k, v in it.items() if re.search(r"(tax|vat|gst|tva)", k) and re.search(r"rate|pct", k) and (r := _pct(str(v)) if "%" in str(v) else _val(str(v))) is not None]
+        per_row = [[r for k, v in it.items() if re.search(r"(tax|vat|gst|tva)", k) and re.search(r"rate|pct", k) and (r := _pct(str(v)) if "%" in str(v) else _val(str(v))) is not None] for it in items]
+        listed = [r for row in per_row for r in row] + [sum(row) for row in per_row if len(row) > 1]            # CGST 9 % + SGST 9 % = a tax of 18 %
         if listed:
             checks["tax_rate_consistent"] = any(abs(rate - r) <= 0.6 for r in listed)
             if not checks["tax_rate_consistent"]:
@@ -151,7 +154,8 @@ def run_checks(fields: list[dict], items: list[dict] | None = None, items_check:
                 why["tax_rate_consistent"] = f"Tax / subtotal is {rate:.1f} %, which is not a plausible tax rate."
 
     # dates
-    d_issue, d_due = parse_date(F.get("DATE", "")), parse_date(F.get("DUE_DATE", ""))
+    plausible = lambda d: d if d is not None and 1990 <= d.year <= 2100 else None             # "2225" is a misread year, not a date
+    d_issue, d_due = plausible(parse_date(F.get("DATE", ""))), plausible(parse_date(F.get("DUE_DATE", "")))
     present = [k for k in ("DATE", "DUE_DATE") if k in F]
     if present:
         parsed = {"DATE": d_issue, "DUE_DATE": d_due}

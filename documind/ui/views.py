@@ -14,13 +14,14 @@ import streamlit as st
 from . import charts as C
 from . import helpers as H
 from . import theme as T
+from ..inference.calc_verify import verify_calculations
 from .backend import ApiBackend, BackendError, LocalBackend
 
 LOCAL, API = "This computer", "API server"
 EXTENSIONS = ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "pdf"]
 PAGES = [("dashboard", "Dashboard"), ("read", "Read documents"), ("history", "History"), ("profile", "Profile")]
 CRUMBS = {"dashboard": ("Overview", "Dashboard"), "read": ("Intake", "Read documents"), "history": ("Archive", "History"), "profile": ("Account", "Profile")}
-SESSION_KEYS = ("token", "user", "guest", "page", "results", "hist_csv", "export_zip", "dash_days")
+SESSION_KEYS = ("token", "user", "guest", "page", "results", "hist_csv", "hist_results", "export_zip", "dash_days", "dl_format", "hist_format")
 
 
 # ------------------------------------------------------------------------------------------------ state
@@ -181,7 +182,9 @@ def result_view(r: dict, data: bytes | None, name: str, key: str, allow_retype: 
     st.markdown('<div style="height:18px"></div>', unsafe_allow_html=True)
     for w in r.get("warnings", []):
         st.warning(w["message"])
-    names = ["Picture", "Fields"] + (["Items"] if r.get("items") else []) + ["Checks", "CSV row", "JSON"]
+    calc = verify_calculations(r) if r.get("items") else None
+    calc_tab = "Calculations" + {"ok": " ✓", "wrong": " ✗"}.get(calc["verdict"], "") if calc else ""
+    names = ["Picture", "Fields"] + (["Items", calc_tab] if calc else []) + ["Checks", "CSV row", "JSON"]
     tabs = dict(zip(names, st.tabs(names)))
     with tabs["Picture"]:
         if data is None:
@@ -197,6 +200,9 @@ def result_view(r: dict, data: bytes | None, name: str, key: str, allow_retype: 
             st.dataframe(pd.DataFrame(H.items_table(r)), hide_index=True)
             if r.get("items_check"):
                 st.json(r["items_check"], expanded=False)
+    if calc:
+        with tabs[calc_tab]:
+            st.markdown(T.calc_html(calc), unsafe_allow_html=True)
     with tabs["Checks"]:
         if r.get("checks"):
             st.dataframe(pd.DataFrame([{"check": k, "result": {True: "✅ passed", False: "❌ failed", None: "not checked"}.get(v, str(v))} for k, v in r["checks"].items()]), hide_index=True)
@@ -207,6 +213,7 @@ def result_view(r: dict, data: bytes | None, name: str, key: str, allow_retype: 
     with tabs["JSON"]:
         st.download_button("⬇ this result (JSON)", json.dumps(r, ensure_ascii=False, indent=2), file_name=f"{Path(name).stem}.json", mime="application/json", key=f"{key}_json")
         st.code(json.dumps(r, ensure_ascii=False, indent=2), language="json")
+    st.download_button("⬇ this result (PDF)", H.pdf_report([r], [name]), file_name=f"{Path(name).stem}.pdf", mime="application/pdf", key=f"{key}_pdf")
     return chosen
 
 
@@ -221,6 +228,12 @@ def read_entry(be, token: str | None, name: str, data: bytes, forced: str) -> di
         return {"name": name, "data": data, "result": be.extract(token, data, name, forced), "forced": forced}
     except BackendError as exc:                                  # a missing model or an unreadable file is shown in the table, the other files go on
         return {"name": name, "data": data, "result": None, "error": exc.detail, "forced": forced}
+
+
+def _format_choice(key: str) -> str:
+    """CSV or PDF: what the download buttons below give."""
+    left, _ = st.columns([2.2, 6])
+    return left.radio("Download as", list(H.DOWNLOAD_FORMATS), horizontal=True, key=key, label_visibility="collapsed")
 
 
 def _table_rows(entries: list[dict]) -> list[dict]:
@@ -272,16 +285,23 @@ def read_view(be) -> None:
     st.session_state["read_idx"] = idx
     st.markdown(T.section_head_html("Results", f"{n} file{'s' if n != 1 else ''}"), unsafe_allow_html=True)
     st.markdown(T.results_table_html(_table_rows(entries), idx), unsafe_allow_html=True)
-    ok = [e["result"] for e in entries if e.get("result")]
+    ok_entries = [e for e in entries if e.get("result")]
+    ok = [e["result"] for e in ok_entries]
     if ok:
-        csvs = H.csv_by_type(ok)
-        st.caption("Download · one file per document type, never merged")
-        cols = st.columns(len(csvs) + (1 if len(csvs) > 1 else 0))
-        for col, (fname, content) in zip(cols, csvs.items()):
-            k = sum(1 for r in ok if H.CSV_NAMES.get(H.type_of(r)) == fname)
-            col.download_button(f"⬇ {fname} ({k})", content, file_name=fname, mime="text/csv", key=f"dl_{fname}")
-        if len(csvs) > 1:
-            cols[-1].download_button("⬇ all CSV files (zip)", H.zip_files(csvs), file_name="extractions.zip", mime="application/zip", key="dl_zip")
+        fmt = _format_choice("dl_format")
+        if fmt == "PDF":
+            st.caption("Download · one report with every document (fields, line items, calculations, checks)")
+            st.download_button(f"⬇ extraction report (PDF, {len(ok)} document{'s' if len(ok) != 1 else ''})", H.pdf_report(ok, [e["name"] for e in ok_entries]),
+                               file_name="extraction_report.pdf", mime="application/pdf", key="dl_pdf")
+        else:
+            csvs = H.csv_by_type(ok)
+            st.caption("Download · one file per document type, never merged")
+            cols = st.columns(len(csvs) + (1 if len(csvs) > 1 else 0))
+            for col, (fname, content) in zip(cols, csvs.items()):
+                k = sum(1 for r in ok if H.CSV_NAMES.get(H.type_of(r)) == fname)
+                col.download_button(f"⬇ {fname} ({k})", content, file_name=fname, mime="text/csv", key=f"dl_{fname}")
+            if len(csvs) > 1:
+                cols[-1].download_button("⬇ all CSV files (zip)", H.zip_files(csvs), file_name="extractions.zip", mime="application/zip", key="dl_zip")
     h1, h2, h3 = st.columns([6, 1.1, 1.1])
     h1.markdown(T.section_head_html("Selected document", f"{idx + 1} of {n}"), unsafe_allow_html=True)
     h2.markdown('<div style="height:36px"></div>', unsafe_allow_html=True)
@@ -408,21 +428,28 @@ def history_view(be) -> None:
     cfg = {"Confidence": st.column_config.ProgressColumn("Confidence", min_value=0, max_value=100, format="%d%%")} if hasattr(st.column_config, "ProgressColumn") else {}
     st.dataframe(pd.DataFrame(H.history_frame(shown)), hide_index=True, column_config=cfg)
 
-    with st.expander("Export these documents as CSV (one file per type)"):
-        if st.button("Prepare the CSV files", key="hist_prep"):
+    with st.expander("Export these documents (CSV or PDF)"):
+        if st.button("Prepare the files", key="hist_prep"):
             bar, results = st.progress(0.0, text="Collecting ..."), []
             for i, r in enumerate(shown):
                 results.append(be.history_item(token, r["id"])["result"])
                 bar.progress((i + 1) / len(shown), text=f"{i + 1} / {len(shown)}")
             bar.empty()
             st.session_state["hist_csv"] = H.csv_by_type(results)
+            st.session_state["hist_results"] = ([r["file"] for r in shown], results)
         csvs = st.session_state.get("hist_csv")
         if csvs:
-            cols = st.columns(len(csvs) + (1 if len(csvs) > 1 else 0))
-            for col, (fname, content) in zip(cols, csvs.items()):
-                col.download_button(f"⬇ {fname}", content, file_name=fname, mime="text/csv", key=f"hist_dl_{fname}")
-            if len(csvs) > 1:
-                cols[-1].download_button("⬇ all (zip)", H.zip_files(csvs), file_name="history.zip", mime="application/zip", key="hist_dl_zip")
+            fmt = _format_choice("hist_format")
+            if fmt == "PDF":
+                names, results = st.session_state["hist_results"]
+                st.download_button(f"⬇ history report (PDF, {len(results)} document{'s' if len(results) != 1 else ''})", H.pdf_report(results, names),
+                                   file_name="history_report.pdf", mime="application/pdf", key="hist_dl_pdf")
+            else:
+                cols = st.columns(len(csvs) + (1 if len(csvs) > 1 else 0))
+                for col, (fname, content) in zip(cols, csvs.items()):
+                    col.download_button(f"⬇ {fname}", content, file_name=fname, mime="text/csv", key=f"hist_dl_{fname}")
+                if len(csvs) > 1:
+                    cols[-1].download_button("⬇ all (zip)", H.zip_files(csvs), file_name="history.zip", mime="application/zip", key="hist_dl_zip")
 
     st.divider()
     ids = [r["id"] for r in shown]
@@ -436,6 +463,7 @@ def history_view(be) -> None:
         if st.button("Delete", key=f"hist_del_{hid}", disabled=not sure):
             be.delete_history(token, hid)
             st.session_state.pop("hist_csv", None)
+            st.session_state.pop("hist_results", None)
             st.toast("Deleted")
             st.rerun()
 

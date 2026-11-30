@@ -9,11 +9,11 @@ import numpy as np
 
 from . import tableprep
 from ..config import OCR_LANG, OCR_PSM, PDF_DPI
-from ..ocr import reconstruct, run_ocr
+from ..ocr import rapid, reconstruct, run_ocr
 from ..preprocessing import canonicalize, remove_table_lines, decode_image, pdf_to_images, preprocess
 from .export import csv_columns, fields_to_row, rows_to_csv
 from . import fieldrules, invoice_checks, invoice_yolo
-from .postprocess import _score_items, apply_rules, items_to_text
+from .postprocess import _score_items, apply_rules, has_consistent_row, items_to_text
 
 
 class ModelNotFound(RuntimeError):
@@ -47,6 +47,44 @@ class FieldExtractor:
         d = pad / scale
         for w in out:
             w["x0"] -= d; w["x1"] -= d; w["y0"] -= d; w["y1"] -= d
+        return out
+
+    # Sizes at which the small-text reader (RapidOCR) is given the page, best first (measured on a 376 px invoice: no single size reads everything,
+    # each one makes other mistakes, the rules vote across them and the arithmetic of the invoice restores the digits).
+    _RAPID_SCALES = ((1.75, False), (1.5, False), (1.0, True), (2.0, False), (1.25, False), (3.0, False))
+
+    def _rapid_makers(self, img: np.ndarray) -> list:
+        memo: dict = {}
+        def make(k: float, sharp: bool):
+            def read():
+                if (k, sharp) not in memo:
+                    im = img if k == 1.0 else cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+                    if sharp:
+                        im = cv2.addWeighted(im, 1.5, cv2.GaussianBlur(im, (0, 0), 1.0), -0.5, 0)
+                    memo[(k, sharp)] = rapid.run_rapid(im, scale=k)
+                return memo[(k, sharp)]
+            return read
+        return [make(k, sh) for k, sh in self._RAPID_SCALES]
+
+    @staticmethod
+    def _reread_fields(fields: list[dict], words: list[dict]) -> list[dict]:
+        """The detector's boxes were read by Tesseract on tiny crops (noise). The page was read once, better, by the small-text reader:
+        a field takes the words of that reading that lie inside its box. A box with no word keeps what it had."""
+        out = []
+        for f in fields:
+            x0, y0, x1, y1 = f["bbox"]
+            mx, my = 0.05 * (x1 - x0) + 2, 0.15 * (y1 - y0) + 1
+            inside = [w for w in words if x0 - mx <= (w["x0"] + w["x1"]) / 2 <= x1 + mx and y0 - my <= (w["y0"] + w["y1"]) / 2 <= y1 + my]
+            if inside:
+                lines: list[list[dict]] = []
+                for w in sorted(inside, key=lambda w: (w["y0"] + w["y1"]) / 2):
+                    cy = (w["y0"] + w["y1"]) / 2
+                    if lines and abs(cy - np.mean([(v["y0"] + v["y1"]) / 2 for v in lines[-1]])) <= 0.6 * max(1.0, w["y1"] - w["y0"]):
+                        lines[-1].append(w)
+                    else:
+                        lines.append([w])
+                f = {**f, "text": " ".join(w["text"] for ln in lines for w in sorted(ln, key=lambda w: w["x0"]))}
+            out.append(f)
         return out
 
     def _read_cells(self, orig: np.ndarray, page_words: list[dict]) -> list[dict] | None:
@@ -126,11 +164,22 @@ class FieldExtractor:
         h, w = img.shape[:2]
         prep = preprocess(img)                                   # full pre-processing (with deskew)
         words = run_ocr(prep.image, scale=prep.scale, lang=self.lang, psm=self.psm, handwriting=True)
+        text_px = rapid.text_height(img) if rapid.enabled() else None
+        rapid_primary, rapid_extra = rapid.wanted(img)             # tiny letters: Tesseract returns noise, the small-text reader (RapidOCR) is used when installed
+        rapid_makers = self._rapid_makers(img) if (rapid_primary or rapid_extra) else []
+        if rapid_primary and abs(prep.angle) < 3.0:
+            rw = rapid_makers[0]()
+            if len(rw) >= 10:
+                words = rw
+        else:
+            rapid_primary = False
         if self.rebuild_words:
             words = reconstruct.reconstruct_words(prep.image, words, prep.scale)      # Stage B: re-read by the trained recognizer, canonical spelling
         # one box per field (like the receipts, cheques, contracts), each box read by the OCR engines
         from PIL import Image
         fields = invoice_yolo.fields_from_dets(Image.fromarray(img[:, :, ::-1].copy()), invoice_yolo.detect(self.yolo, img), page, self.lang)
+        if rapid_primary:
+            fields = self._reread_fields(fields, words)
         if words:                                                # the labels printed on the page fill the fields the detector did not find
             fields = sorted(fields + fieldrules.fill_missing(fields, words, page, self.classes, (float(w), float(h))), key=lambda f: (f["bbox"][1], f["bbox"][0]))
         items, items_check = [], {}
@@ -138,12 +187,20 @@ class FieldExtractor:
             low = float(np.mean([x["conf"] for x in words])) < 50          # unreadable scan: more readings will not help
             readings: list[list[dict]] = []
             post = None
-            for make in self._reading_makers(prep, words, img):
+            makers = self._reading_makers(prep, words, img)
+            if rapid_primary:
+                makers = rapid_makers + makers
+            elif rapid_extra:
+                makers = makers[:1] + rapid_makers + makers[1:]
+            need = len(rapid_makers) if rapid_primary else 0
+            for make in makers:
                 rd = make()
                 if not rd:
                     continue
                 readings.append(rd)
                 post = apply_rules(readings[0], fields, float(w), float(h), page, alt_readings=readings[1:])
+                if len(readings) < need:                               # tiny text: each size of the small-text reader sees other words (number, dates ...): all are used
+                    continue
                 if post["confident"] or (len(readings) >= 3 and (low or not post["table_seen"])):
                     break
             if post and not post["confident"] and len(readings) > 1:
@@ -156,11 +213,15 @@ class FieldExtractor:
                 post = max(cands, key=lambda t: t[:3])[3]
             if post:
                 fields, items, items_check = post["fields"], post["items"], post["items_check"]
+                if items and low and not has_consistent_row(items):     # a badly read page and not one row that adds up: these "rows" are noise, not a table
+                    items, items_check = [], {}
+        field_repairs = fieldrules.repair_dates(fields)            # a year read with one wrong digit, restored from the other date
         if canon is not None:
             canon.map_back(fields, items)                        # boxes back on the original picture
         return {"page": page, "n_words": len(words), "mean_ocr_conf": float(np.mean([x["conf"] for x in words])) if words else 0.0,
                 "fields": fields, "items": items, "items_check": items_check, "deskew_angle": prep.angle,
-                "size": [int(ow), int(oh)], **({"canonical_steps": canon.steps} if canon is not None else {}),
+                "size": [int(ow), int(oh)], "text_px": text_px, "small_text_reader": "rapidocr" if rapid_primary else None, "field_repairs": field_repairs,
+                **({"canonical_steps": canon.steps} if canon is not None else {}),
                 "reconstructed_words": sum(1 for x in words if x.get("refined"))}
 
     def extract_bytes(self, data: bytes, filename: str = "document") -> dict:
@@ -175,13 +236,9 @@ class FieldExtractor:
                 warnings.append({"code": "low_quality", "page": p["page"], "message":
                                  f"Low scan quality (image {p['size'][0]}x{p['size'][1]} px, OCR confidence {p['mean_ocr_conf']:.0f}%): "
                                  "the text is too small or blurry to read reliably, so the table and some fields may be missing. "
-                                 "Use the original PDF or a scan of at least 150 dpi (about 1200 px wide)."})
-                break
-        for p in pages:
-            if max(p["size"]) < 1000 and not warnings:
-                warnings.append({"code": "low_resolution", "page": p["page"], "message":
-                                 f"Small image ({p['size'][0]}x{p['size'][1]} px): digits in the table can be misread at this size. "
-                                 "A larger photo, or the original PDF, reads more reliably."})
+                                 "Use the original PDF or a scan of at least 150 dpi (about 1200 px wide)." +
+                                 (" For text this small you can also install the optional small-text reader: pip install rapidocr-onnxruntime."
+                                  if (p.get("text_px") or 99) < rapid.SMALL_PX and not p.get("small_text_reader") and rapid.enabled() else "")})
                 break
         chk = next((p["items_check"] for p in pages if p.get("items_check")), {})
         if items and chk.get("matches_subtotal") is False:
@@ -191,6 +248,24 @@ class FieldExtractor:
         invoice_checks.adjust_confidence(fields, inv["checks"])          # the checks are evidence: confirmed fields go up, contradicted ones go down
         seen_items = any(w["code"] == "items_mismatch" for w in warnings)
         warnings += [w for w in inv["warnings"] if not (seen_items and w.get("check") == "items_sum")]
+        if chk.get("repairs"):                                         # a number the OCR damaged was restored from the arithmetic of its row: say so, the person can check it on the picture
+            warnings.append({"code": "items_repaired", "message": "Restored from the arithmetic of the row (check them on the picture): " + "; ".join(chk["repairs"]) + "."})
+        for p in pages:
+            if p.get("field_repairs"):
+                warnings.append({"code": "fields_repaired", "page": p["page"], "message": "Restored from the other date (check them on the picture): " + "; ".join(p["field_repairs"]) + "."})
+                break
+        # Small pages are enlarged before the OCR (tableprep.up, ocr.run_ocr). Warn only when it matters: the page is too small to give the digits back
+        # (under 600 px), or the numbers of the invoice do not add up (a digit may be misread).
+        failed = [k for k, v in inv["checks"].items() if v is False]
+        if not any(w["code"] == "low_quality" for w in warnings):
+            for p in pages:
+                if max(p["size"]) < 1000 and (max(p["size"]) < 600 or failed):
+                    why = "some totals do not add up" if failed else "the digits of the table can be misread"
+                    hint = (" For text this small, install the optional small-text reader: pip install rapidocr-onnxruntime."
+                            if (p.get("text_px") or 99) < rapid.SMALL_PX and not p.get("small_text_reader") and rapid.enabled() else "")
+                    warnings.append({"code": "low_resolution", "page": p["page"], "message":
+                                     f"Small image ({p['size'][0]}x{p['size'][1]} px): {why} at this size. A larger photo, or the original PDF, reads more reliably." + hint})
+                    break
         return {
             "file": filename,
             "warnings": warnings,

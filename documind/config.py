@@ -46,6 +46,10 @@ TESSERACT_CMD = os.getenv("TESSERACT_CMD")
 OCR_LANG = os.getenv("OCR_LANG", "eng+fra")
 # 6 = one uniform block of text, 11 = sparse text. Try both on your own documents.
 OCR_PSM = int(os.getenv("OCR_PSM", "6"))
+# Small text is enlarged before Tesseract reads it (it reads best when a capital letter is ~24 px high; a small image or a small
+# photo of a ticket has letters of 6-10 px, which it misreads or does not see). OCR_UPSCALE=off turns this off.
+OCR_UPSCALE = os.getenv("OCR_UPSCALE", "on").lower() not in ("off", "0", "false", "no")
+OCR_TEXT_PX = int(os.getenv("OCR_TEXT_PX", "24"))        # the letter height the enlargement aims at
 
 # ------------------------------------------------------------------ database
 # PostgreSQL holds the accounts, the sessions and the history of every reading (the scanned files stay in data/scans/).

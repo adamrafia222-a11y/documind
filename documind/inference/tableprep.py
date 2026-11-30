@@ -5,10 +5,24 @@ bands, phone photos, tiny scans), so the extractor tries several and keeps the m
 import cv2
 import numpy as np
 
-def up(img, cap=4.0, target=2400):
+SMALL_TEXT_PX = 12      # letters shorter than this (in the picture as it is) are small text
+READ_TEXT_PX = 36       # ... and are enlarged until they are this tall: Tesseract reads the digits of a small page best at 30-40 px (24 px read 31 of 40 numbers of a 520 px wide invoice, 40 px read 37)
+MAX_SIDE = 6000         # the enlarged picture is never longer than this (time, memory)
+
+
+def up(img, cap=8.0, target=2400):
+    """Grey picture enlarged for the OCR -> (picture, scale). A normal page is brought to `target` px on its long side; a page whose TEXT is small
+    (a small image, a photo taken from far) is enlarged further, from the measured height of its letters, up to `cap` times."""
+    from ..preprocessing.image import estimate_text_height, upscale
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-    s = float(np.clip(target / max(g.shape[:2]), 1.0, cap))
-    return (cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC) if s > 1.01 else g), (s if s > 1.01 else 1.0)
+    s = float(np.clip(target / max(g.shape[:2]), 1.0, 4.0))
+    th = estimate_text_height(g)
+    if th and th < SMALL_TEXT_PX:
+        s = max(s, READ_TEXT_PX / th)
+    s = float(min(s, cap, MAX_SIDE / max(g.shape[:2])))
+    if s <= 1.01:
+        return g, 1.0
+    return (upscale(g, s) if s >= 3.0 else cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)), s
 def invert_bands(g):
     m = (g < 140).astype(np.uint8); H, W = g.shape
     c = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, W // 50) | 1, 3)))

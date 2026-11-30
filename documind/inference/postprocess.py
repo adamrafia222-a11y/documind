@@ -17,6 +17,7 @@ import copy
 import difflib
 import itertools
 import re
+from difflib import SequenceMatcher
 from statistics import median
 
 from ..features.patterns import DATE_RE, parse_amount
@@ -194,6 +195,7 @@ def _cell_key(text: str, cat: str) -> str:
     if base:
         return base
     t = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text.lower())             # drop the unit marks "(₹)", "(%)", OCR noise "(96)"
+    t = re.sub(r"(?<![\w.])\d{1,2}(?![\w%.])", " ", t) if re.search(r"[a-zà-ÿ]{3}", t) else t      # ... and a mark read as a bare number ("Amount 69")
     t = re.sub(r"[^a-z0-9]+", "_", t).strip("_")
     if cat == "taxrate" and not t.endswith("pct"):
         t += "_pct"
@@ -207,12 +209,15 @@ def _header_block(lines: list[dict], hi: int, width: float) -> tuple[int, int]:
     hh = median(max(1.0, w["y1"] - w["y0"]) for w in core["words"])
     lo, up = core["x0"] - 0.03 * width, core["x1"] + 0.03 * width
 
-    def mark(t: str) -> bool:                        # "(₹)" / "(%)" as the OCR may read them: "(96)", "3)", "(8)", "®"
-        return len(t) <= 4 and bool(re.fullmatch(r"[\(\[]?[\d%®©«»]{0,3}[\)\]]?", t)) and bool(re.search(r"[\(\)\[\]®©«»]", t))
+    def mark(t: str) -> bool:                        # "(₹)" / "(%)" as the OCR may read them: "(96)", "3)", "(8)", "®", "@)"
+        return len(t) <= 4 and bool(re.fullmatch(r"[\(\[]?[\d%®©«»@]{0,3}[\)\]]?", t)) and bool(re.search(r"[\(\)\[\]®©«»@]", t))
 
     def ok(ln: dict) -> bool:
-        return (all(not re.search(r"\d", w["text"]) or mark(w["text"]) for w in ln["words"])
-                and sum(lo <= (w["x0"] + w["x1"]) / 2 <= up for w in ln["words"]) >= 0.6 * len(ln["words"]))
+        txt = [w["text"] for w in ln["words"]]
+        marks = sum(mark(t) for t in txt)
+        bare = [t for t in txt if re.search(r"\d", t) and not mark(t)]
+        stray = len(bare) <= (1 if marks < 2 else max(1, len(txt) // 4)) and all(re.fullmatch(r"\d{1,2}", t) for t in bare)    # a unit mark read as a bare number ("69", "7")
+        return (stray and sum(lo <= (w["x0"] + w["x1"]) / 2 <= up for w in ln["words"]) >= 0.6 * len(ln["words"]))
     a = z = hi
     while a > 0 and len(lines[a - 1]["words"]) >= 2 and ok(lines[a - 1]) and lines[a]["y0"] - lines[a - 1]["y1"] <= 1.2 * hh:
         a -= 1
@@ -347,6 +352,453 @@ def _extract_by_header(words: list[dict], width: float, height: float, page: int
     return items, last_i, {"columns": labels, "footer": footer, "footer_bbox": footer_bbox}
 
 
+# --------------------------------------------------------------------------- line items read column by column
+# The two readers above work row by row: they cut the page into lines, then give each number of a line to the nearest header column.
+# That breaks as soon as a row is not one clean line: a description wrapped on 2-3 lines and centred in its cell (the lines above and
+# below the numbers look like rows without numbers and end the table), a header 3 lines tall whose marks are misread (its last line is
+# taken for the first row), a number that sits between two columns, a row a few pixels off because of a photo.
+# This reader goes the other way. 1) the COLUMNS are found first, from the header AND from the free vertical gaps of the whole table body;
+# 2) the ROWS are the groups of numbers that share a height (the numbers are one line, the descriptions may be many);
+# 3) every other word goes to the row it is vertically closest to and to the column it is horizontally inside.
+def _column_cuts(cols: list[dict], body: list[dict]) -> list[float]:
+    """x position that separates every column from the next one.
+    Header cells are centred over their column but the text under them is left- or right-aligned, so the header alone cannot place the cuts.
+    The words of the table body are merged into vertical clusters (x ranges that no word of any row leaves free); the clusters, left to right,
+    are given to the columns, left to right, so that every cluster sits as close as possible to the header of its column (dynamic programming).
+    The cut between two columns is then halfway between the last cluster of the left one and the first of the right one.  No body: halfway between header centres."""
+    centres = [(c["x0"] + c["x1"]) / 2 for c in cols]
+    occ: list[list[float]] = []
+    for lo, hi in sorted((w["x0"], w["x1"]) for w in body):
+        if occ and lo <= occ[-1][1] + 0.5:
+            occ[-1][1] = max(occ[-1][1], hi)
+        else:
+            occ.append([lo, hi])
+    n, m = len(cols), len(occ)
+    if not m:
+        return [(a + b) / 2 for a, b in zip(centres, centres[1:])]
+    near = lambda lo, hi, c: max(0.0, max(lo, c["x0"]) - min(hi, c["x1"]))            # distance between a cluster and a header cell (0 = they overlap)
+    def cost(j: int, k0: int, k1: int) -> float:
+        c = cols[j]
+        if k1 == k0:
+            return 0.6 * (c["x1"] - c["x0"]) + 10.0                                    # a column without data
+        return near(occ[k0][0], occ[k1 - 1][1], c) + 0.5 * sum(occ[t + 1][0] - occ[t][1] for t in range(k0, k1 - 1))
+    INF = 1e18
+    dp = [[INF] * (m + 1) for _ in range(n + 1)]
+    back = [[0] * (m + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+    for j in range(1, n + 1):
+        for k in range(m + 1):
+            for k0 in range(k + 1):
+                v = dp[j - 1][k0] + cost(j - 1, k0, k) if dp[j - 1][k0] < INF else INF
+                if v < dp[j][k]:
+                    dp[j][k], back[j][k] = v, k0
+    groups: list[tuple[int, int]] = []
+    k = m
+    for j in range(n, 0, -1):
+        groups.append((back[j][k], k)); k = back[j][k]
+    groups.reverse()
+    ref = [(occ[k0][0], occ[k1 - 1][1]) if k1 > k0 else (cols[j]["x0"], cols[j]["x1"]) for j, (k0, k1) in enumerate(groups)]
+    cuts = [(ref[i][1] + ref[i + 1][0]) / 2 for i in range(n - 1)]
+    for i in range(1, len(cuts)):                    # the cuts stay in order
+        cuts[i] = max(cuts[i], cuts[i - 1] + 0.5)
+    return cuts
+
+
+def _cell_text(ws: list[dict], h: float) -> str:
+    out: list[list[dict]] = []
+    for w in sorted(ws, key=lambda w: (w["y0"] + w["y1"]) / 2):
+        cy = (w["y0"] + w["y1"]) / 2
+        if out and abs(cy - sum((x["y0"] + x["y1"]) / 2 for x in out[-1]) / len(out[-1])) <= 0.6 * h:
+            out[-1].append(w)
+        else:
+            out.append([w])
+    return " ".join(w["text"] for ln in out for w in sorted(ln, key=lambda w: w["x0"])).strip()
+
+
+_LOOKALIKE = str.maketrans({"O": "0", "o": "0", "D": "0", "S": "5", "s": "5", "B": "8", "I": "1", "l": "1", "|": "1", "Z": "2", "z": "2", "G": "6"})
+
+
+def _repair_number(t: str) -> str | None:
+    """A number the OCR read with letters in it ("S00", "2s", "BS0"): only used for a word that stands in a column of numbers, where it can only be a number."""
+    core = t.strip(".,:;()[]'\"`~_-\u2014\u2013=")
+    if not core or not re.fullmatch(r"[0-9OoDSsBIl|ZzG.,]+", core):
+        return None
+    if not any(c.isalpha() or c == "|" for c in core) or not any(c.isdigit() for c in core):          # nothing to repair / no digit to anchor on
+        return None
+    fixed = core.translate(_LOOKALIKE)
+    return fixed if _num(fixed) else None
+
+
+def _strips(words: list[dict], h: float) -> list[dict]:
+    """Vertical strips of the numbers of the table: x ranges that no number of any row leaves free. A strip is a column of data."""
+    out: list[dict] = []
+    for w in sorted(words, key=lambda w: w["x0"]):
+        if out and w["x0"] <= out[-1]["x1"] + 0.5 * h:
+            out[-1]["w"].append(w); out[-1]["x1"] = max(out[-1]["x1"], w["x1"])
+        else:
+            out.append({"x0": w["x0"], "x1": w["x1"], "w": [w]})
+    return out
+
+
+def _name_strips(strips: list[dict], cols: list[dict], rows_n: int, numeric, first_of) -> None:
+    """Give every strip its role (cat) and key. The numbers come first: a header that is small or blurred is often garbled, and one garbled cell
+    can sit over two columns. So: a strip of 1, 2, 3 ... is the row number, a strip of percentages is a tax rate, quantity x unit price = another strip
+    gives the quantity, the unit price and the taxable value, the last strip is the amount of the row. The header then names what is left, and only
+    a header cell that sits over exactly one strip names it. When the numbers do not tell (no quantity x price relation) the header decides."""
+    for st in strips:
+        st["cat"], st["key"], st["text"] = None, None, ""
+    idx = {id(st): i for i, st in enumerate(strips)}
+    vals = lambda st: [first_of(r, st) for r in range(rows_n)]
+    free = lambda: [st for st in strips if st["cat"] is None]
+    # header cells that sit over exactly one strip (and the strip under it)
+    def reach(c: dict) -> list[int]:               # the strips under a header cell; a cell a few pixels beside its numbers (right-aligned digits) still names them
+        ov = [i for i, st in enumerate(strips) if min(st["x1"], c["x1"]) - max(st["x0"], c["x0"]) > 0]
+        if ov:
+            return ov
+        gaps = sorted((max(st["x0"] - c["x1"], c["x0"] - st["x1"]), i) for i, st in enumerate(strips))
+        return [gaps[0][1]] if gaps and gaps[0][0] <= 2.5 * h_hdr else []
+    h_hdr = median([c["x1"] - c["x0"] for c in cols]) / 6.0 if cols else 10.0
+    over = [reach(c) for c in cols]
+    head: dict[int, int] = {}
+    for j, c in enumerate(cols):
+        if c["cat"] != "desc" and len(over[j]) == 1:
+            i = over[j][0]
+            if i not in head or (c["x1"] - c["x0"]) < (cols[head[i]]["x1"] - cols[head[i]]["x0"]):
+                head[i] = j
+    # 1. the row numbers: 1, 2, 3 ...
+    v0 = [_val(x) for x in vals(strips[0])]
+    if rows_n >= 2 and None not in v0 and v0 == [float(i) for i in range(1, rows_n + 1)]:
+        strips[0]["cat"], strips[0]["key"] = "id", "id"
+    elif strips[0] in [strips[i] for i in head] and cols[head[0]]["cat"] == "id":
+        strips[0]["cat"], strips[0]["key"] = "id", "id"
+    # 2. percentages
+    for st in free():
+        t = [x for x in vals(st) if x]
+        if t and all("%" in x for x in t):
+            j = head.get(idx[id(st)])
+            st["cat"] = "taxrate"
+            st["key"], st["text"] = (cols[j]["key"], cols[j]["text"]) if j is not None and cols[j]["cat"] in ("taxrate", "tax") else ("tax_pct", "")
+    # 3. quantity x unit price = another strip
+    cand = [st for st in free()]
+    best = None
+    for qq in cand:
+        for pp in cand:
+            for tt in cand:
+                if len({id(qq), id(pp), id(tt)}) < 3 or not (qq["x0"] < pp["x0"] < tt["x0"]):
+                    continue
+                n = ok = real = 0
+                for r in range(rows_n):
+                    x, y, z = _val(first_of(r, qq)), _val(first_of(r, pp)), _val(first_of(r, tt))
+                    if None in (y, z) or not y:
+                        continue
+                    ys = [y, y / 100.0] if not re.search(r"[.,]", first_of(r, pp)) and y >= 1000 else [y]        # a price that lost its decimal point
+                    tol = max(0.011, 0.006 * abs(z))
+                    if x is None:                                                                                  # the quantity was not read: 1, when the price is the amount
+                        n += 1
+                        ok += any(abs(v - z) <= tol for v in ys)
+                    elif x:
+                        n += 1; real += 1
+                        ok += any(abs(x * v - z) <= tol for v in ys)
+                if n >= min(2, rows_n) and ok == n and real >= 1 and (best is None or (n, -(tt["x0"] - pp["x0"])) > best[0]):
+                    best = ((n, -(tt["x0"] - pp["x0"])), qq, pp, tt)
+    if best:
+        _, qq, pp, tt = best
+        qq["cat"], qq["key"] = "qty", "qty"
+        pp["cat"], pp["key"] = "price", "unit_price"
+        tt["cat"], tt["key"] = "taxable", "taxable_value"
+    else:                                                                              # the numbers do not tell: the header decides (as the row reader does)
+        for i, j in head.items():
+            if strips[i]["cat"] is None and cols[j]["cat"] in ("qty", "price", "amount", "taxable", "id"):
+                strips[i]["cat"], strips[i]["key"] = cols[j]["cat"], {"qty": "qty", "price": "unit_price", "amount": "amount", "taxable": "taxable_value", "id": "id"}[cols[j]["cat"]]
+    # 3b. the tax amount of a rate: the strip after it that holds taxable value x rate on every row (CGST 9 % -> 450 on 5000)
+    tx = next((st for st in strips if st["cat"] == "taxable"), None)
+    for rs in [st for st in strips if st["cat"] == "taxrate"]:
+        for st in strips:
+            if st["cat"] is not None or st["x0"] <= rs["x1"]:
+                continue
+            n = ok = 0
+            for r in range(rows_n):
+                base = _val(first_of(r, tx)) if tx is not None else None
+                rate, v = _val(first_of(r, rs).replace("%", "")), _val(first_of(r, st))
+                if None in (base, rate, v):
+                    continue
+                n += 1
+                ok += abs(base * rate / 100.0 - v) <= max(0.011, 0.006 * abs(v))
+            if n and ok == n:
+                j = head.get(idx[id(st)])
+                st["cat"] = "taxamt"
+                st["key"], st["text"] = (cols[j]["key"], cols[j]["text"]) if j is not None and cols[j]["cat"] in ("taxamt", "tax") else ("tax_amount", "")
+                break
+    # 4. the amount of the row: the last strip that is not a rate
+    if not any(st["cat"] == "amount" for st in strips):
+        last = next((st for st in reversed(strips) if st["cat"] in (None, "taxable")), None)
+        if last is not None and last is not strips[0]:
+            last["cat"], last["key"] = "amount", "amount"
+    # 5. the header names what is left
+    for i, st in enumerate(strips):
+        if st["cat"] is None and i in head:
+            c = cols[head[i]]
+            st["cat"], st["key"], st["text"] = c["cat"], c["key"], c["text"]
+    seen: dict[str, int] = {}
+    for i, st in enumerate(strips):
+        if st["cat"] is None:
+            st["cat"], st["key"] = "other", f"col_{i + 1}"
+        seen[st["key"]] = seen.get(st["key"], 0) + 1
+        if seen[st["key"]] > 1:
+            st["key"] = f"{st['key']}_{seen[st['key']]}"
+
+
+def _near_text(read: str, want: float) -> bool:
+    """The text that was read differs from the expected number by one character at most (a substitution, a missing or an extra digit): an OCR slip, not another number."""
+    a = re.sub(r"[^0-9A-Za-z$]", "", read or "")
+    forms = {f"{want:.2f}".rstrip("0").rstrip("."), f"{want:.0f}", f"{want:.2f}".replace(".", "")}
+    if a in forms:                                                         # it IS that number
+        return False
+    for w in forms:
+        if not a or not w:
+            continue
+        if len(a) == len(w) and sum(x != y for x, y in zip(a, w)) <= 1:
+            return True
+        if abs(len(a) - len(w)) == 1 and any(a == w[:i] + w[i + 1:] or w == a[:i] + a[i + 1:] for i in range(max(len(a), len(w)))):
+            return True
+    return False
+
+
+def _repair_plain_row(n: int, it: dict) -> list[str]:
+    """A row without tax on a small or blurred page: the OCR loses the one-digit quantity, the decimal point of a price, the last digit of an amount.
+    quantity x unit price = amount says what was there, but only when the read value is close to it: a quantity of 1 when the unit price IS the amount,
+    a unit price 100 times too big (no decimal point), an amount within 0.5 % of quantity x unit price. What was repaired is returned (the screen shows it)."""
+    out: list[str] = []
+    q, p, a = _val(str(it.get("qty", ""))), _val(str(it.get("unit_price", ""))), _val(str(it.get("amount", "")))
+    if p is None or a is None or not p:
+        return out
+    tol = lambda v: max(0.011, 0.006 * abs(v))
+    p_txt = str(it.get("unit_price", ""))
+    qs = [q] if q is not None else [1.0]
+    if not re.search(r"[.,]", p_txt) and p >= 1000 and not any(abs(x * p - a) <= tol(a) for x in qs) and any(abs(x * p / 100.0 - a) <= tol(a) for x in qs):          # "34500" for 345.00
+        it["unit_price"] = f"{p / 100.0:.2f}"; p = p / 100.0
+        out.append(f"row {n}: unit price {p_txt} -> {it['unit_price']}")
+    if q is None:
+        for cand in (1.0, float(round(a / p)) if 1 <= round(a / p) <= 100 else None):                 # a small whole quantity: 1 when the price is the amount, else amount / price
+            if cand and abs(cand * p - a) <= tol(a):
+                it["qty"] = f"{cand:g}"; q = cand
+                out.append(f"row {n}: quantity (not read) -> {cand:g}")
+                break
+    if q is None:
+        return out
+    if abs(a - q * p) > 0.011 and abs(a - q * p) <= 0.005 * abs(q * p):                                                        # "245.9" for 246.00
+        it["amount"], was = f"{q * p:.2f}", it.get("amount")
+        out.append(f"row {n}: amount {was} -> {it['amount']}")
+    return out
+
+
+def _repair_rows(items: list[dict]) -> list[str]:
+    """Repair, from the arithmetic of a row, an amount or a taxable value that the OCR damaged ("$900" for 5900, "590" for 5900). Only when the repaired number
+    differs from what was read by one character: a row that really adds up differently is left alone. -> what was repaired, for the warning."""
+    out: list[str] = []
+    for n, it in enumerate(items, 1):
+        q, p = _val(str(it.get("qty", ""))), _val(str(it.get("unit_price", "")))
+        taxes = [v for k, x in it.items() if re.search(r"tax(?!able)|vat|gst|tva", k) and not re.search(r"rate|pct|taxable", k) and "%" not in str(x) and (v := _val(str(x))) is not None]
+        if q is None or p is None:
+            if p is not None and q is None:                                    # quantity not read: a row without tax may still say it (the unit price equals the amount)
+                out += _repair_plain_row(n, it)
+            continue
+        t_read = it.get("taxable_value")
+        if t_read not in (None, "") and (_val(str(t_read)) is None or abs(_val(str(t_read)) - q * p) > max(0.011, 0.006 * q * p)) and _near_text(str(t_read), q * p):
+            out.append(f"row {n}: taxable value {t_read} -> {_fmt(q * p)}")
+            it["taxable_value"] = _fmt(q * p)
+        a = _val(str(it.get("amount", "")))
+        rates = [v for k, x in it.items() if re.search(r"tax(?!able)|vat|gst|tva", k) and (re.search(r"rate|pct", k) or "%" in str(x)) and (v := _val(str(x).replace("%", ""))) is not None]
+        if not taxes and not rates:                                           # rows without tax: quantity x unit price = amount (and the printed subtotal, _check_items)
+            out += _repair_plain_row(n, it)
+            continue
+        exact = [q * p] + ([q * p + sum(taxes)] if taxes else []) + ([q * p * (1 + sum(rates) / 100.0)] if rates else [])
+        if a is not None and any(abs(a - e) <= 0.011 for e in exact):         # the amount is exactly what the row says
+            continue
+        if a is None and taxes and not re.search(r"\d", str(it.get("amount", ""))):                 # no amount read: quantity x unit price + the taxes of the row
+            want = q * p + sum(taxes)
+            txt = f"{want:.0f}" if want == int(want) else _fmt(want)
+            out.append(f"row {n}: amount (not read) -> {txt}")
+            it["amount"] = txt
+            continue
+        for want in ([q * p + sum(taxes)] if taxes else []) + [q * p]:
+            if _near_text(str(it.get("amount", "")), want):
+                txt = f"{want:.0f}" if want == int(want) and not re.search(r"[.,]\d{2}$", str(it.get("amount", ""))) else _fmt(want)
+                out.append(f"row {n}: amount {it['amount']} -> {txt}")
+                it["amount"] = txt
+                break
+    return out
+
+
+def _extract_by_columns(words: list[dict], width: float, height: float, page: int = 1) -> tuple[list[dict], int, dict]:
+    """-> (items, index of the last table line, {"columns", "footer", "footer_bbox"}), the same triple as _extract_by_header.
+    The columns come from the DATA (the vertical strips of the numbers of the rows); the header only gives them their names, and what it cannot name
+    (a small or blurred header) is named from the numbers (_name_strips). When no header can be read at all, the table is found from its numbers."""
+    lines = _lines(words)
+    if not words or not lines:
+        return [], -1, {}
+    h = median(max(1.0, w["y1"] - w["y0"]) for w in words)
+    hi = _find_header(lines)
+    if hi is not None:
+        a, z = _header_block(lines, hi, width)
+        cols = _columns(lines[a:z + 1])
+        if len(cols) >= 3:
+            got = _read_columns(lines, z, cols, width, page, h)
+            if got[0]:
+                return got
+    nums = lambda ln: sum(_num(w["text"]) or bool(_PCT.match(w["text"])) for w in ln["words"])
+    for d0 in [i for i, ln in enumerate(lines) if nums(ln) >= 3][:4]:               # no readable header: the first rows that look like rows of a table
+        got = _read_columns(lines, d0 - 1, [], width, page, h, headerless=True)
+        if len(got[0]) >= 2:
+            return got
+    return [], -1, {}
+
+
+def _read_columns(lines: list[dict], z: int, cols: list[dict], width: float, page: int, h: float, headerless: bool = False) -> tuple[list[dict], int, dict]:
+    """The table that starts on line z + 1 (z = the last line of its header, or the line before the first row when there is no header)."""
+    numeric = lambda w: _num(w["text"]) or bool(_PCT.match(w["text"]))
+    left = min(c["x0"] for c in cols) if cols else min(w["x0"] for ln in lines[z + 1:z + 4] for w in ln["words"])
+    top0 = lines[z]["y1"] if z >= 0 else -1e18
+    cy0 = lines[z + 1]["cy"] if headerless else lines[z]["cy"]                 # without a header the first row may be far from the text above it
+    # 1. the lines that can belong to the table (until its "Total" row, a totals block, a far gap)
+    cut0 = _column_cuts(cols, []) if cols else []
+    cat_of = lambda w: cols[sum((w["x0"] + w["x1"]) / 2 >= c for c in cut0)]["cat"]
+    def data_row(ws: list[dict]) -> bool:                # a quantity AND a unit price on one line: a row of goods, not the "Total" row
+        if not cols:
+            return False
+        got = {cat_of(w) for w in ws if _num(w["text"])}
+        return "qty" in got and "price" in got
+    body_ix: list[int] = []
+    footer_ix, prev_cy = None, cy0
+    for j in range(z + 1, len(lines)):
+        ln = lines[j]
+        ln["words"] = _merge_currency([_unpunct(w) for w in ln["words"]])
+        ws = ln["words"]
+        if not ws:
+            continue
+        lead = next((w for w in ws[:2] if len(re.sub(r"[^A-Za-z]", "", w["text"])) >= 2), ws[0])           # "= TOTAL4": the OCR put a mark before the word
+        first = re.sub(r"[^a-z]", "", lead["text"].lower())
+        if body_ix and first.startswith(("total", "grand", "subtotal")) and not _num(lead["text"]) and ln["x0"] <= left + 0.2 * width and not data_row(ws):
+            footer_ix = j
+            break
+        if first in _STOP and not _num(lead["text"]) and ln["x0"] > left + 0.2 * width:
+            break
+        if ln["x0"] > left + 0.3 * width or ln["cy"] - prev_cy > 8 * h:
+            break
+        right = [w for w in ws if w["x0"] > left + 0.3 * width]
+        if right and any(_key_of(" ".join(w["text"] for w in seg)) for seg in _segments(right)):
+            break
+        body_ix.append(j); prev_cy = ln["cy"]
+    body = [w for j in body_ix for w in lines[j]["words"]]
+    if not body:
+        return [], -1, {}
+    # 2. the rows: the numbers that share a height (the numbers are one line, a description may be many).
+    #    A number right after a word, at a word-space distance, belongs to the description ("Item 1", "Product 2"): it is not a column of numbers.
+    glued: set[int] = set()
+    for j in body_ix:
+        ws = sorted(lines[j]["words"], key=lambda w: w["x0"])
+        for a, b in zip(ws, ws[1:]):
+            if numeric(b) and len(re.sub(r"[^A-Za-z]", "", a["text"])) >= 2 and not numeric(a) and 0 <= b["x0"] - a["x1"] <= 0.8 * h:
+                glued.add(id(b))
+    anchors = sorted((w for w in body if numeric(w) and id(w) not in glued), key=lambda w: (w["y0"] + w["y1"]) / 2)
+    rows: list[dict] = []
+    for w in anchors:
+        cy = (w["y0"] + w["y1"]) / 2
+        if rows and abs(cy - rows[-1]["cy"]) <= 0.7 * h:
+            rows[-1]["w"].append(w); rows[-1]["cy"] = sum((x["y0"] + x["y1"]) / 2 for x in rows[-1]["w"]) / len(rows[-1]["w"])
+        else:
+            rows.append({"cy": cy, "w": [w]})
+    rows = [r for r in rows if len(r["w"]) >= 2]
+    if not rows:
+        return [], -1, {}
+    if len(rows) > 2:                                # a gap much larger than the row pitch = the table is over
+        d = [y["cy"] - x["cy"] for x, y in zip(rows, rows[1:])]
+        cut = next((i for i, g in enumerate(d) if g > 3.0 * max(median(d), 1.5 * h)), None)
+        rows = rows if cut is None else rows[:cut + 1]
+    cys = [r["cy"] for r in rows]
+    pitch = median([y - x for x, y in zip(cys, cys[1:])]) if len(cys) > 1 else 2.6 * h
+    tops = [top0] + [(x + y) / 2 for x, y in zip(cys, cys[1:])]
+    bots = tops[1:] + [cys[-1] + 0.6 * pitch]
+    # 3. the columns: vertical strips of the numbers of the rows; the ones that appear on too few rows are noise
+    row_of = lambda w: next((i for i in range(len(rows)) if tops[i] <= (w["y0"] + w["y1"]) / 2 < bots[i]), None)
+    inrow = [(w, row_of(w)) for w in anchors]
+    inrow = [(w, r) for w, r in inrow if r is not None]
+    strips = _strips([w for w, _ in inrow], h)
+    for st in strips:
+        st["rows"] = {r for w, r in inrow if st["x0"] - 1 <= (w["x0"] + w["x1"]) / 2 <= st["x1"] + 1}
+    strips = [st for st in strips if len(st["rows"]) >= max(1, (len(rows) + 1) // 2)]
+    if len(strips) < 2:
+        return [], -1, {}
+    which = lambda w: next((i for i, st in enumerate(strips) if st["x0"] - 1 <= (w["x0"] + w["x1"]) / 2 <= st["x1"] + 1), None)
+    cell: list[dict[int, dict]] = [{} for _ in rows]                         # row -> strip -> the number
+    for w, r in inrow:
+        i = which(w)
+        if i is not None and (i not in cell[r] or w["x0"] < cell[r][i]["x0"]):
+            cell[r][i] = w
+    for w in body:                                                           # a word in a column of numbers that the OCR read with letters ("S00") is that number
+        r, i = row_of(w), which(w)
+        if r is not None and i is not None and i not in cell[r] and not numeric(w) and (fx := _repair_number(w["text"])):
+            cell[r][i] = {**w, "text": fx}
+    first_of = lambda r, st: cell[r][strips.index(st)]["text"] if strips.index(st) in cell[r] else ""
+    _name_strips(strips, cols, len(rows), numeric, first_of)
+    if headerless and not (any(st["cat"] == "qty" for st in strips) and any(st["cat"] == "price" for st in strips)):
+        return [], -1, {}                                                    # no header and no quantity x price relation: nothing says these numbers are the rows of a table
+    # 4. every other word is the description of the row it is vertically closest to; the description column is the free gap between the number columns
+    #    that the header calls "description", else the widest one (before the first column, or between two columns: "Qty | Description | Unit price | Amount")
+    left_edge = min(w["x0"] for w in body) - 1
+    gaps = [(left_edge, strips[0]["x0"])] + [(a["x1"], b["x0"]) for a, b in zip(strips, strips[1:])]
+    dcols = [c for c in cols if c["cat"] == "desc"]
+    if dcols:
+        gap = max(gaps, key=lambda g: min(g[1], dcols[0]["x1"]) - max(g[0], dcols[0]["x0"]))
+        if min(gap[1], dcols[0]["x1"]) - max(gap[0], dcols[0]["x0"]) <= 0:
+            gap = max(gaps, key=lambda g: g[1] - g[0])
+    else:
+        gap = max(gaps, key=lambda g: g[1] - g[0])
+    dwords: list[list[dict]] = [[] for _ in rows]
+    for w in body:
+        r = row_of(w)
+        if r is None or which(w) is not None:
+            continue
+        if gap[0] - 2 <= (w["x0"] + w["x1"]) / 2 <= gap[1] + 2 and re.search(r"[A-Za-z0-9]", w["text"]):
+            dwords[r].append(w)
+    labels = [{"key": st["key"], "label": st["text"] or st["key"], "cat": st["cat"]} for st in strips]
+    labels.insert(1 if labels and labels[0]["cat"] == "id" else 0, {"key": "description", "label": "Description", "cat": "desc"})
+    for k, lab in (("qty", "Qty"), ("unit_price", "Unit price"), ("amount", "Amount")):
+        if not any(c["key"] == k for c in labels):
+            labels.append({"key": k, "label": lab})
+    items: list[dict] = []
+    for r, row in enumerate(rows):
+        it = {st["key"]: (cell[r][i]["text"] if i in cell[r] else "") for i, st in enumerate(strips)}
+        it["description"] = _cell_text(dwords[r], h)
+        for k in ("qty", "unit_price", "amount"):
+            it.setdefault(k, "")
+        every = dwords[r] + list(cell[r].values())
+        it.update({"bbox": _box(every), "page": page, "_cy": row["cy"]})
+        items.append(it)
+    last_i = max((j for j in body_ix if lines[j]["cy"] < bots[-1]), default=z)
+    footer: dict[str, str] = {}
+    footer_bbox: list[float] = []
+    if footer_ix is not None and last_i >= max((j for j in body_ix if lines[j]["cy"] < bots[-1] + 0.4 * pitch), default=z):
+        fl = lines[footer_ix]
+        for w in fl["words"][1:]:
+            i = which(w)
+            if numeric(w) and i is not None and strips[i]["cat"] != "id":
+                footer.setdefault(strips[i]["key"], w["text"])
+        footer_bbox, last_i = _box(fl["words"]), footer_ix
+    # the "Total" row of the table, when its label was misread ("fotal") or is missing: below the rows of goods, without quantity or unit price
+    last_real = max((i for i, it in enumerate(items) if it.get("qty") and it.get("unit_price")), default=-1)
+    if last_real >= 0:
+        for i in range(len(items) - 1, last_real, -1):
+            it = items[i]
+            d = re.sub(r"[^a-z]", "", str(it.get("description", "")).lower())
+            if not (it.get("qty") or it.get("unit_price")) and (not d or SequenceMatcher(None, d, "total").ratio() >= 0.7 or SequenceMatcher(None, d, "subtotal").ratio() >= 0.7):
+                if not footer:
+                    footer = {k: v for k, v in it.items() if k not in ("description", "bbox", "page", "_cy", "id", "qty", "unit_price") and v}
+                    footer_bbox = it["bbox"]
+                items.pop(i)
+    return items, last_i, {"columns": labels, "footer": footer, "footer_bbox": footer_bbox}
+
+
 # --------------------------------------------------------------------------- line items read from the data itself
 # The header-driven reader above needs the header row to be read correctly and the columns to sit under their header.
 # This one does not: it finds the block of rows that end with numbers, clusters those numbers into columns, and finds
@@ -437,9 +889,10 @@ def _row_consistent(it: dict, a: float, q: float, p: float) -> bool:
     tol = max(0.011, 0.006 * abs(a))
     if abs(q * p - a) <= tol:
         return True
-    tax_amt = [v for k, x in it.items() if re.search(r"tax|vat|gst|tva", k) and not re.search(r"rate|pct", k) and (v := _val(str(x))) is not None]
-    rates = [v for k, x in it.items() if re.search(r"tax|vat|gst|tva", k) and re.search(r"rate|pct", k) and (v := _val(str(x).replace("%", ""))) is not None]
-    return any(abs(q * p + t - a) <= tol for t in tax_amt) or any(abs(q * p * (1 + r / 100.0) - a) <= tol for r in rates)
+    tax_amt = [v for k, x in it.items() if re.search(r"tax(?!able)|vat|gst|tva", k) and not re.search(r"rate|pct|taxable", k) and "%" not in str(x) and (v := _val(str(x))) is not None]
+    rates = [v for k, x in it.items() if re.search(r"tax(?!able)|vat|gst|tva", k) and re.search(r"rate|pct", k) and (v := _val(str(x).replace("%", ""))) is not None]
+    return (any(abs(q * p + t - a) <= tol for t in tax_amt) or any(abs(q * p * (1 + r / 100.0) - a) <= tol for r in rates)
+            or (len(tax_amt) > 1 and abs(q * p + sum(tax_amt) - a) <= tol) or (len(rates) > 1 and abs(q * p * (1 + sum(rates) / 100.0) - a) <= tol))   # CGST + SGST
 
 
 def _score_items(items: list[dict]) -> float:
@@ -596,15 +1049,39 @@ def _extract_by_data(words: list[dict], width: float, height: float, page: int =
     return items, blk["last"], {"columns": labels, "footer": {}, "footer_bbox": [], "method": "data"}
 
 
+def _defects(items: list[dict]) -> int:
+    """Signs of a row-by-row misreading: a row without a description, a figure of another column inside the description, an amount without its quantity or unit price."""
+    n = 0
+    for it in items:
+        d = str(it.get("description", "") or "")
+        n += (not d.strip()) + bool(re.search(r"\d{3,}|%", d)) + bool(it.get("amount") and not (it.get("qty") and it.get("unit_price")))
+    return n
+
+
 def extract_line_items(words: list[dict], width: float, height: float, page: int = 1) -> tuple[list[dict], int, dict]:
     """Line items from two independent readers: the header-driven one and the data-driven one (see above). The result with the
     better internal consistency wins (every row has an amount, qty x price = amount, no amount stuck in a description)."""
-    old = _extract_by_header(words, width, height, page)
-    try:
-        new = _extract_by_data(words, width, height, page)
-    except Exception:                                   # a bad reading must never break the extraction
-        new = ([], -1, {})
-    return new if _score_items(new[0]) > _score_items(old[0]) else old
+    def repaired(r: tuple) -> tuple:                    # what the arithmetic of a row can restore is restored BEFORE the readers are compared
+        items, last, meta = r
+        reps = _repair_rows(items) if items else []
+        return items, last, ({**meta, "repairs": reps} if reps else meta)
+    old = repaired(_extract_by_header(words, width, height, page))
+    got: dict[str, tuple] = {}
+    for name, reader in (("data", _extract_by_data), ("columns", _extract_by_columns)):
+        try:
+            got[name] = repaired(reader(words, width, height, page))
+        except Exception:                               # a bad reading must never break the extraction
+            pass
+    key = lambda r: (_score_items(r[0]), -_defects(r[0]), len(r[0]))
+    best = old
+    for r in got.values():
+        if key(r) > key(best):
+            best = r
+    cols = got.get("columns")
+    nums = lambda r: [(it.get("qty"), it.get("unit_price"), it.get("amount")) for it in r[0]]
+    if cols is not None and best is old and cols[0] and nums(cols) == nums(old):
+        best = cols            # the two readers agree on every number: the column reader attaches the wrapped lines of a description to the right row
+    return best
 
 
 def _check_items(items: list[dict], subtotal: float | None, total: float | None = None) -> dict:
@@ -820,6 +1297,70 @@ def _from_footer(meta: dict, page: int) -> dict[str, dict]:
     return out
 
 
+def _totals_from_rows(items: list[dict], totals: dict, page: int) -> None:
+    """When the totals block could not be read (or gives a total that is smaller than a single row, which cannot be), and every row of the table adds up,
+    the totals are what the rows say: sum of the taxable values (or of qty x price), sum of the tax amounts, sum of the amounts. They are marked
+    "computed" so the screen shows they were not read. A total that is plausible is never replaced."""
+    rows = []
+    for it in items:
+        a, q, p = _val(str(it.get("amount", ""))), _val(str(it.get("qty", ""))), _val(str(it.get("unit_price", "")))
+        if None in (a, q, p) or not _row_consistent(it, a, q, p):
+            return
+        taxes = [v for k, x in it.items() if re.search(r"tax(?!able)|vat|gst|tva", k) and not re.search(r"rate|pct", k) and "%" not in str(x) and (v := _val(str(x))) is not None]
+        t = _val(str(it.get("taxable_value", ""))) if it.get("taxable_value") not in (None, "") else q * p
+        rows.append((a, t, sum(taxes)))
+    if not rows:
+        return
+    put = lambda label, v: totals.__setitem__(label, {"text": _fmt(v), "value": round(v, 2), "bbox": [0, 0, 0, 0], "page": page, "computed": True})
+    amount = round(sum(r[0] for r in rows), 2)
+    if not any(r[2] for r in rows):                  # amounts WITHOUT the tax of the row (tax is added below the table): the rows say the subtotal, not the total
+        if "SUB_TOTAL" not in totals:
+            put("SUB_TOTAL", amount)
+        return
+    cur = totals.get("TOTAL", {}).get("value")
+    if cur is not None and cur >= max(r[0] for r in rows) - 0.01:
+        return
+    put("TOTAL", amount)
+    if "SUB_TOTAL" not in totals:
+        put("SUB_TOTAL", round(sum(r[1] for r in rows), 2))
+    if "TAX" not in totals and any(r[2] for r in rows):
+        put("TAX", round(sum(r[2] for r in rows), 2))
+
+
+def _vote_cells(items: list[dict], candidates: list[list[dict]]) -> list[str]:
+    """The same small page read several times (sizes / cleanups) makes different digit mistakes. For every cell of the chosen table the value that
+    most of the readings give wins (at least two, and more than the chosen one). Only readings with the same number of rows take part. -> what changed."""
+    same = [c for c in candidates if len(c) == len(items) and c and c is not items]
+    if len(same) < 2:
+        return []
+    out: list[str] = []
+    for i, it in enumerate(items):
+        for k in ("qty", "unit_price", "amount", "taxable_value"):
+            vals = [it.get(k)] + [c[i].get(k) for c in same]
+            nums = [_val(str(v)) if v not in (None, "") else None for v in vals]
+            cnt: dict[float, int] = {}
+            for v in nums:
+                if v is not None:
+                    cnt[v] = cnt.get(v, 0) + 1
+            if not cnt:
+                continue
+            top = max(cnt, key=lambda v: cnt[v])
+            if nums[0] != top and cnt[top] >= 2 and cnt[top] > cnt.get(nums[0], 0):
+                txt = next(str(v) for v, nv in zip(vals, nums) if nv == top)
+                out.append(f"row {i + 1}: {k} {it.get(k)} -> {txt} (most readings agree)")
+                it[k] = txt
+    return out
+
+
+def has_consistent_row(items: list[dict]) -> bool:
+    """At least one row whose quantity x unit price (+ taxes) gives its amount: the evidence that the table was really read (noise does not add up)."""
+    for it in items:
+        a, q, p = _val(str(it.get("amount", ""))), _val(str(it.get("qty", ""))), _val(str(it.get("unit_price", "")))
+        if None not in (a, q, p) and q and _row_consistent(it, a, q, p):
+            return True
+    return False
+
+
 def apply_rules(words: list[dict], fields: list[dict], width: float, height: float, page: int = 1,
                 alt_words: list[dict] | None = None, alt_readings: list[list[dict]] | None = None) -> dict:
     """-> {"fields": merged fields, "items": [...], "items_check": {...}}.
@@ -844,6 +1385,11 @@ def apply_rules(words: list[dict], fields: list[dict], width: float, height: flo
         score = _score_items(cand) + (3.0 if _check_items(copy.deepcopy(cand), sub).get("matches_subtotal") else 0.0)
         if best is None or score > best + 1e-9:      # a tie keeps the earlier (cheaper) reading
             items, meta, best = cand, r[3], score
+    if items and len(per) > 2:
+        votes = _vote_cells(items, [r[0] for r in per])
+        if votes:
+            votes += _repair_rows(items)                  # the amounts follow the voted quantity and unit price
+            meta = {**meta, "repairs": list(dict.fromkeys(list(meta.get("repairs", [])) + votes))}
     if "TAX" in totals and "SUB_TOTAL" in totals and "TOTAL" in totals and not _consistent(totals):
         gap = round(totals["TOTAL"]["value"] - totals["SUB_TOTAL"]["value"] + (totals["DISCOUNT"]["value"] if "DISCOUNT" in totals else 0), 2)
         if gap > 0:                                  # a tax line was read, but its digits are damaged: use total - subtotal
@@ -858,11 +1404,17 @@ def apply_rules(words: list[dict], fields: list[dict], width: float, height: flo
             if abs(c["value"] - s_amt) <= 0.01:
                 totals["TOTAL"] = c
                 break
+    _totals_from_rows(items, totals, page)
     sub = totals.get("SUB_TOTAL", {}).get("value")
     check = {**_check_items(items, sub, totals.get("TOTAL", {}).get("value")), **meta} if items else {}
+    force: dict[str, dict] = {}
+    if all(k in foot for k in ("SUB_TOTAL", "TAX", "TOTAL")) and _consistent(foot):       # the Total row of the table adds up ...
+        cur = {lab: {"value": v} for lab in ("SUB_TOTAL", "TAX", "TOTAL", "DISCOUNT") for f in fields if f["label"] == lab and (v := parse_amount(f["text"])) is not None}
+        if not _consistent(cur):                                                            # ... and the fields of the detector do not: the table is right (a box on one of two tax columns reads 900 for 1800)
+            force = {lab: foot[lab] for lab in ("SUB_TOTAL", "TAX", "TOTAL") if lab in cur and abs(cur[lab]["value"] - foot[lab]["value"]) > 0.01}
     new = []
-    for label, r in {**pairs, **totals}.items():
-        if not _has(label, fields):
+    for label, r in {**pairs, **totals, **force}.items():
+        if not _has(label, fields) or label in force:
             from .confidence import evidence_confidence, ocr_conf, words_in_box
             comp = bool(r.get("computed"))
             new.append({"label": label, "text": r["text"], "confidence": evidence_confidence(None if comp else (words_in_box(words, r["bbox"]) if words and r.get("bbox") else None),

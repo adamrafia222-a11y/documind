@@ -31,7 +31,8 @@ CSS = """
 @property --p{syntax:'<number>';inherits:false;initial-value:0}
 
 /* ---------- page ---------- */
-html,body,.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"]{background:var(--paper)!important;color:var(--ink);color-scheme:light}
+html,body,.stApp{background-color:var(--paper)!important;color:var(--ink);color-scheme:light}
+[data-testid="stAppViewContainer"],[data-testid="stMain"]{background:transparent!important}
 .stApp,.stApp p,.stApp label,.stApp input,.stApp textarea,.stApp button,.stApp h1,.stApp h2,.stApp h3,.stApp h4,.stApp h5,.stApp li,.stApp td,.stApp th,
 [data-testid="stMarkdownContainer"],[data-baseweb="tab"]{font-family:var(--sans)}
 [data-testid="stIconMaterial"],.material-icons,[class*="material-symbols"]{font-family:"Material Symbols Rounded","Material Icons"!important}
@@ -322,14 +323,164 @@ pre,code{background:transparent!important;color:#3a3b33;font-family:var(--mono)!
 .dm-feed .nm{flex:1;min-width:0}.dm-feed .nm b{display:block;font-family:var(--mono);font-size:12.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dm-feed .nm small{color:var(--muted)}
 .dm-feed .cf{font-family:var(--mono);font-weight:600;color:var(--lime-ink)}
 
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.dm-count>i{display:inline}.dm-count::before{content:none}}
+/* ---------- v2: ambient page, working indicator, scan hero, finer motion ---------- */
+@keyframes dm-drift{from{transform:translate3d(-2%,-1%,0) scale(1)}to{transform:translate3d(3%,2%,0) scale(1.08)}}
+@keyframes dm-run{from{background-position:-40% 0}to{background-position:140% 0}}
+@keyframes dm-dots{0%,80%,100%{transform:translateY(0);opacity:.35}40%{transform:translateY(-4px);opacity:1}}
+@keyframes dm-scan{0%{top:0;opacity:0}3%{opacity:1}48%{top:100%;opacity:1}52%,100%{top:100%;opacity:0}}
+@keyframes dm-reveal{0%{clip-path:inset(0 0 100% 0);opacity:1}48%{clip-path:inset(0 0 0 0);opacity:1}88%{clip-path:inset(0 0 0 0);opacity:1}96%,100%{clip-path:inset(0 0 0 0);opacity:0}}
+@keyframes dm-got{0%,50%{opacity:0;transform:translateY(8px) scale(.94)}57%{opacity:1;transform:none}88%{opacity:1;transform:none}96%,100%{opacity:0;transform:translateY(-4px)}}
+@keyframes dm-mini{0%{top:6px}50%{top:calc(100% - 8px)}100%{top:6px}}
+@keyframes dm-ping{0%{box-shadow:0 0 0 0 rgba(216,246,72,.55)}70%,100%{box-shadow:0 0 0 7px rgba(216,246,72,0)}}
+@keyframes dm-breathe{0%,100%{box-shadow:0 10px 30px -22px rgba(20,21,15,.4),0 0 0 0 rgba(216,246,72,0)}50%{box-shadow:0 10px 30px -22px rgba(20,21,15,.4),0 0 0 6px rgba(216,246,72,.38)}}
+@keyframes dm-shine{from{transform:translateX(-120%) skewX(-18deg)}to{transform:translateX(260%) skewX(-18deg)}}
+@keyframes dm-sweepx{to{transform:translateX(100%)}}
+@keyframes dm-float{0%,100%{transform:rotate(-5deg) translateY(0)}50%{transform:rotate(-5deg) translateY(-7px)}}
+@keyframes dm-blink{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* the running-man "Stop" widget of Streamlit is hidden: a slim lime bar at the top and a "Working" pill take its place while a script runs */
+[data-testid="stStatusWidget"],[data-testid="stAppRunningMan"],[class*="StatusWidget"]{display:none!important}
+.stApp::before{content:"";position:fixed;inset:-12%;z-index:0;pointer-events:none;
+  background:radial-gradient(34% 34% at 86% 10%,rgba(216,246,72,.34),transparent 72%),radial-gradient(40% 40% at 6% 96%,rgba(95,127,191,.13),transparent 72%);animation:dm-drift 18s ease-in-out infinite alternate}
+.stApp{background-image:radial-gradient(rgba(20,21,15,.075) 1px,transparent 1.3px);background-size:26px 26px}
+[data-testid="stAppViewContainer"]{position:relative;z-index:1}
+.stApp::after{content:"";position:fixed;top:0;left:0;right:0;height:3px;z-index:1000001;pointer-events:none;opacity:0;transition:opacity .25s;
+  background:linear-gradient(90deg,transparent,var(--lime) 40%,#9dbd00 60%,transparent) no-repeat;background-size:38% 100%}
+.stApp[data-test-script-state="running"]::after{opacity:1;animation:dm-run 1.15s ease-in-out infinite}
+.dm-topbar{background:rgba(242,241,236,.82);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.dm-right{display:flex;align-items:center;gap:18px}
+.dm-working{display:none;align-items:center;gap:4px;font-family:var(--mono);font-size:10.5px;letter-spacing:1.6px;color:var(--lime-ink)}
+.dm-working i{width:5px;height:5px;border-radius:50%;background:var(--lime-ink);animation:dm-dots 1s ease-in-out infinite}
+.dm-working i:nth-child(2){animation-delay:.15s}.dm-working i:nth-child(3){animation-delay:.3s}.dm-working em{font-style:normal;margin-left:8px}
+.stApp[data-test-script-state="running"] .dm-working{display:inline-flex}
+
+/* sign-in hero: one scanning document (beam -> boxed fields -> result chip) */
+.dm-doc .bxs{position:absolute;inset:0;animation:dm-reveal 7s linear infinite}
+.dm-doc .scan{position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,transparent,var(--lime) 15%,var(--lime) 85%,transparent);box-shadow:0 0 14px 3px rgba(196,226,26,.55);animation:dm-scan 7s linear infinite}
+.dm-doc .dm-got{position:absolute;right:14px;bottom:12px;display:flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;background:var(--ink);color:#fff;font-family:var(--mono);font-size:10px;letter-spacing:1px;animation:dm-got 7s linear infinite}
+.dm-doc .dm-got i{width:6px;height:6px;border-radius:50%;background:var(--lime)}
+.dm-doc{transition:box-shadow .3s,translate .3s}.dm-doc:hover{translate:0 -3px;box-shadow:0 26px 48px -26px rgba(20,21,15,.45)}
+
+/* reading card: a small document with a scanning line */
+.dm-miniscan{position:relative;width:38px;height:46px;flex:none;border:1.6px solid var(--ink);border-radius:5px;background:#fff;overflow:hidden;padding:8px 6px 0}
+.dm-miniscan b{display:block;height:3px;border-radius:2px;background:#d9d6c9;margin-bottom:5px}.dm-miniscan b:nth-child(2){width:70%}.dm-miniscan b:nth-child(3){width:85%}
+.dm-miniscan i{position:absolute;left:0;right:0;top:6px;height:2px;background:var(--lime);box-shadow:0 0 8px 2px rgba(196,226,26,.7);animation:dm-mini 1.6s ease-in-out infinite}
+
+/* sidebar */
+.dm-brand svg rect{animation:dm-blink 2.8s ease-in-out infinite}
+.dm-models .m:not(.off) i{animation:dm-ping 2.4s ease-out infinite}
+.dm-conn i{animation:dm-ping 2.4s ease-out infinite}
+section[data-testid="stSidebar"] .stButton>button{transition:background .2s,color .2s,transform .2s,box-shadow .25s}
+section[data-testid="stSidebar"] .stButton>button:hover{transform:translateX(4px)}
+section[data-testid="stSidebar"] .stButton>button[kind="primary"],section[data-testid="stSidebar"] .stButton>button[data-testid="stBaseButton-primary"]{box-shadow:inset 3px 0 0 var(--lime)!important}
+section[data-testid="stSidebar"] .stButton>button[kind="primary"] p::before,section[data-testid="stSidebar"] .stButton>button[data-testid="stBaseButton-primary"] p::before{animation:dm-ping 2.2s ease-out infinite}
+
+/* buttons: a light sweep on the main action, a press */
+.stButton>button,.stDownloadButton>button,[data-testid="stFormSubmitButton"]>button{transition:border-color .15s,background .15s,transform .15s,box-shadow .2s}
+.stButton>button:active,.stDownloadButton>button:active,[data-testid="stFormSubmitButton"]>button:active{transform:scale(.97)}
+.stButton>button[kind="primary"],[data-testid="stBaseButton-primary"],[data-testid="stBaseButton-primaryFormSubmit"]{position:relative;overflow:hidden}
+.stButton>button[kind="primary"]::after,[data-testid="stBaseButton-primary"]::after,[data-testid="stBaseButton-primaryFormSubmit"]::after{content:"";position:absolute;top:0;bottom:0;left:0;width:36%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);transform:translateX(-120%) skewX(-18deg);pointer-events:none}
+.stButton>button[kind="primary"]:hover::after,[data-testid="stBaseButton-primary"]:hover::after,[data-testid="stBaseButton-primaryFormSubmit"]:hover::after{animation:dm-shine .75s ease}
+.stButton>button[kind="primary"]:hover,[data-testid="stBaseButton-primary"]:hover,[data-testid="stBaseButton-primaryFormSubmit"]:hover{box-shadow:0 12px 26px -10px rgba(150,180,0,.95)}
+
+.dm-delta{white-space:nowrap}.dm-kpi .foot{flex-wrap:wrap}.dm-kpi{min-height:172px}
+[data-testid="stFileUploaderDropzone"]{padding:2.3rem 1.6rem}
+/* the drop zone breathes until a file arrives */
+[data-testid="stFileUploaderDropzone"]{animation:dm-breathe 3.4s ease-in-out infinite}
+[data-testid="stFileUploaderDropzone"]:hover{animation:none;translate:0 -2px;box-shadow:0 0 0 5px rgba(216,246,72,.5),0 18px 34px -22px rgba(20,21,15,.45)}
+
+/* cards lift (the `translate` property, so it is not cancelled by the entrance animation), tabs fade, table rows file in, bars grow */
+.dm-card,.dm-rescard{transition:translate .25s,box-shadow .25s,border-color .25s}
+.dm-kpi:hover,.dm-chart:hover,.dm-rescard:hover,.dm-stat:hover{translate:0 -3px;box-shadow:0 18px 34px -24px rgba(20,21,15,.4);border-color:var(--line2)}
+.stTabs [role="tabpanel"]{animation:dm-in .35s both}
+.stTabs [role="tab"]{transition:color .2s}.stTabs [role="tab"]:hover{color:var(--ink)}
+.dm-table tbody tr{animation:dm-slide .45s cubic-bezier(.2,.7,.2,1) both;transition:background .15s}
+.dm-table tbody tr:nth-child(2){animation-delay:.06s}.dm-table tbody tr:nth-child(3){animation-delay:.12s}.dm-table tbody tr:nth-child(4){animation-delay:.18s}.dm-table tbody tr:nth-child(5){animation-delay:.24s}.dm-table tbody tr:nth-child(n+6){animation-delay:.3s}
+.dm-table tbody tr:hover td{background:#faf9f4}.dm-table tr.sel:hover td{background:var(--lime-soft)}
+.dm-conf i b{animation:dm-grow 1s .25s cubic-bezier(.3,.7,.2,1) both}
+.dm-done{position:relative;overflow:hidden}
+.dm-done::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.75) 50%,transparent 70%);transform:translateX(-100%);animation:dm-sweepx 1.1s .35s ease-out forwards;pointer-events:none}
+.dm-empty .fs{animation:dm-float 4.2s ease-in-out infinite}
+.dm-features article{transition:translate .25s}.dm-features article:hover{translate:0 -3px}
+
+/* calculations tab */
+.dm-calc .head{display:flex;align-items:baseline;gap:16px;margin:4px 0 14px}.dm-calc .head small{font-family:var(--mono);font-size:10.5px;letter-spacing:1.4px;color:var(--faint);text-transform:uppercase}
+.dm-calc .tw{overflow-x:auto}.dm-calc .dm-table td{padding:13px 12px}.dm-calc .dm-table td.d{font-family:var(--sans);font-size:13px;min-width:180px}
+.dm-calc .why{font-family:var(--sans);font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.4}
+.dm-calc tr.bad td{background:#fdf2ef}.dm-calc tr.bad td:first-child{box-shadow:inset 3px 0 0 var(--bad);padding-left:12px}
+.dm-calc td.gap{color:var(--faint)}.dm-calc td.gap.x{color:var(--bad);font-weight:600}
+.dm-calc .lines{margin-top:18px;border:1px solid var(--line);border-radius:14px;background:#fff;overflow:hidden}
+.dm-calc .line{display:grid;grid-template-columns:1.3fr 1.6fr .8fr 1.2fr .8fr;gap:14px;align-items:center;padding:15px 18px;border-bottom:1px solid var(--line);animation:dm-slide .45s cubic-bezier(.2,.7,.2,1) both}
+.dm-calc .line:last-child{border-bottom:0}.dm-calc .line.bad{background:#fdf2ef;box-shadow:inset 3px 0 0 var(--bad)}
+.dm-calc .line .lab{font-weight:600;font-size:13px}.dm-calc .line .frm{font-family:var(--mono);font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.dm-calc .line .val{font-family:var(--mono);font-size:15px;font-weight:600;text-align:right}.dm-calc .line .vs{font-family:var(--mono);font-size:11px;color:var(--muted);text-align:right}.dm-calc .line .vs b{color:var(--ink);font-size:13px}
+.dm-calc .line .dm-status{justify-self:end}
+.dm-calc .msgs{margin:16px 0 0;padding:14px 18px 14px 34px;border-radius:12px;background:#fdf2ef;border:1px solid #f3d3cb;font-size:12.5px;line-height:1.55;color:#7a2f20}
+@media (max-width:900px){.dm-calc .line{grid-template-columns:1fr 1fr}.dm-calc .line .val,.dm-calc .line .vs{text-align:left}}
+
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.stApp::after{display:none}.dm-doc .bxs{clip-path:none}.dm-doc .scan,.dm-doc .dm-got{display:none}.dm-count>i{display:inline}.dm-count::before{content:none}}
 @media (max-width:1100px){.block-container{padding:6rem 22px 3rem!important}.dm-h1{font-size:42px!important}}
 @media (max-width:760px){.dm-doc{display:none}.dm-features{grid-template-columns:1fr;gap:17px}.dm-h1{font-size:36px!important;letter-spacing:-2px!important}.dm-rescard{flex-direction:column;align-items:flex-start}
   .dm-topbar{padding-left:60px}.dm-pill-user span{display:none}}
 </style>
 """
 
-AUTH_CSS = """<style>section[data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],[data-testid="collapsedControl"]{display:none}.dm-topbar{display:none}.block-container{padding-top:3rem!important}</style>"""
+AUTH_CSS = """<style>
+section[data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],[data-testid="collapsedControl"]{display:none}.dm-topbar{display:none}.block-container{padding-top:3rem!important}
+
+/* ---------- sign in / create account: one orchestrated entrance, then calm loops ---------- */
+@property --ang{syntax:'<angle>';inherits:false;initial-value:0deg}
+@keyframes dm-spinborder{to{--ang:360deg}}
+@keyframes dm-wipe{from{clip-path:inset(-10% 100% -10% 0)}to{clip-path:inset(-10% -5% -10% -5%)}}
+@keyframes dm-bob{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-8px) rotate(-.6deg)}}
+@keyframes dm-chipin{from{opacity:0;transform:translateY(10px) scale(.92)}to{opacity:1;transform:none}}
+@keyframes dm-formin{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+@keyframes dm-shake{0%,100%{transform:none}20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
+@keyframes dm-gradslide{from{background-position:0 0}to{background-position:-200% 0}}
+@keyframes dm-glow{0%,100%{box-shadow:0 8px 20px -10px rgba(150,180,0,.9),0 0 0 0 rgba(216,246,72,0)}50%{box-shadow:0 10px 24px -10px rgba(150,180,0,.95),0 0 0 7px rgba(216,246,72,.3)}}
+@keyframes dm-tabin{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes dm-logo{to{stroke-dashoffset:0}}
+
+/* the form card: a lime light travels round its edge */
+.stTabs{border:1.5px solid transparent!important;
+  background:linear-gradient(#fff,#fff) padding-box,conic-gradient(from var(--ang),#e2e0d8 0 55%,#d8f648 78%,#9dbd00 88%,#e2e0d8 96%) border-box;animation:dm-spinborder 7s linear infinite,dm-formin .7s .1s cubic-bezier(.2,.7,.2,1) both}
+.stTabs [role="tabpanel"]{animation:dm-tabin .4s both}
+
+/* fields arrive one after the other */
+.stTabs [data-testid="stForm"] [data-testid="stElementContainer"]{animation:dm-up .55s cubic-bezier(.2,.7,.2,1) both}
+.stTabs [data-testid="stForm"] [data-testid="stElementContainer"]:nth-child(1){animation-delay:.35s}.stTabs [data-testid="stForm"] [data-testid="stElementContainer"]:nth-child(2){animation-delay:.42s}
+.stTabs [data-testid="stForm"] [data-testid="stElementContainer"]:nth-child(3){animation-delay:.5s}.stTabs [data-testid="stForm"] [data-testid="stElementContainer"]:nth-child(4){animation-delay:.58s}
+.stTabs [data-testid="stForm"] [data-testid="stElementContainer"]:nth-child(5){animation-delay:.66s}.stTabs [data-testid="stForm"] [data-testid="stElementContainer"]:nth-child(n+6){animation-delay:.74s}
+
+/* inputs answer the person: the field lifts, its label darkens */
+[data-baseweb="input"],[data-baseweb="base-input"]{transition:border-color .2s,box-shadow .25s,translate .2s}
+[data-baseweb="input"]:focus-within{translate:0 -2px}
+[data-testid="stTextInput"] [data-testid="stWidgetLabel"] p{transition:color .2s,letter-spacing .25s}
+[data-testid="stTextInput"]:focus-within [data-testid="stWidgetLabel"] p{color:var(--ink)!important;letter-spacing:2.8px}
+
+/* the main button invites a click, and shows work in progress while the answer is awaited */
+[data-testid="stFormSubmitButton"]>button{animation:dm-glow 2.8s 1.4s ease-in-out infinite}
+.stApp[data-test-script-state="running"] [data-testid="stFormSubmitButton"]>button{background:linear-gradient(90deg,#d8f648,#f6ffbd,#d8f648) 0 0/200% 100%!important;animation:dm-gradslide .9s linear infinite;pointer-events:none}
+.stApp[data-test-script-state="running"] [data-testid="stFormSubmitButton"]>button p{opacity:.65}
+
+/* mistakes shake, the guest button slides its arrow in */
+[data-testid="stAlert"]{animation:dm-shake .5s both}
+.st-key-guest_btn button{position:relative;padding-right:2.2rem}
+.st-key-guest_btn button::after{content:"\2192";position:absolute;right:.9rem;opacity:0;transform:translateX(-8px);transition:opacity .2s,transform .2s}
+.st-key-guest_btn button:hover::after{opacity:1;transform:none}
+
+/* left side: the title is wiped in, the logo draws itself, chips and columns follow, the document floats */
+.dm-hero .dm-h1{animation:dm-wipe 1s .25s cubic-bezier(.6,0,.2,1) both}
+.dm-brand.paper svg path{stroke-dasharray:150;stroke-dashoffset:150;animation:dm-logo 1.4s .1s ease forwards}
+.dm-hero .dm-feat .dm-chip{animation:dm-chipin .5s cubic-bezier(.2,.7,.2,1) both}
+.dm-hero .dm-feat .dm-chip:nth-child(1){animation-delay:.7s}.dm-hero .dm-feat .dm-chip:nth-child(2){animation-delay:.8s}.dm-hero .dm-feat .dm-chip:nth-child(3){animation-delay:.9s}.dm-hero .dm-feat .dm-chip:nth-child(4){animation-delay:1s}
+.dm-hero .dm-feat .dm-chip{transition:background .2s,border-color .2s,color .2s}.dm-hero .dm-feat .dm-chip:hover{background:var(--lime-soft);border-color:#cfee2e;color:var(--ink)}
+.dm-hero .dm-doc{animation:dm-bob 6.5s 1.2s ease-in-out infinite}
+.dm-hero .dm-features article{animation:dm-up .6s both}
+.dm-hero .dm-features article:nth-child(1){animation-delay:1.1s}.dm-hero .dm-features article:nth-child(2){animation-delay:1.25s}.dm-hero .dm-features article:nth-child(3){animation-delay:1.4s}
+
+@media (prefers-reduced-motion:reduce){.stTabs{animation:none!important}.dm-hero .dm-h1{clip-path:none}.dm-brand.paper svg path{stroke-dashoffset:0}}
+</style>"""
 
 LOGO_SVG = """<svg width="38" height="42" viewBox="0 0 38 42" aria-hidden="true"><path d="M5 1.5h19l9 9V40.5H5Z" fill="none" stroke="#e8e8e1" stroke-width="1.6"/><path d="M24 1.5v9h9" fill="none" stroke="#e8e8e1" stroke-width="1.6"/>
 <rect x="11" y="19" width="8" height="8" rx="1" fill="#d8f648"/><path d="M22 21h7M22 25h7M11 32h18" stroke="#e8e8e1" stroke-width="1.6" stroke-linecap="round"/></svg>"""
@@ -384,7 +535,8 @@ def sideline_html() -> str:
 def topbar_html(section: str, page: str, user_name: str) -> str:
     """The fixed bar above the page: breadcrumb (INTAKE / READ DOCUMENTS) on the left, the person on the right."""
     return (f'<div class="dm-topbar"><span>{escape(section)}<span class="sep">/</span><b>{escape(page)}</b></span>'
-            f'<span class="dm-pill-user"><i>{escape(initials(user_name)[:1])}</i><span>{escape(user_name)}</span></span></div>')
+            f'<span class="dm-right"><span class="dm-working" aria-hidden="true"><i></i><i></i><i></i><em>Working</em></span>'
+            f'<span class="dm-pill-user"><i>{escape(initials(user_name)[:1])}</i><span>{escape(user_name)}</span></span></span></div>')
 
 
 def page_header_html(title: str, subtitle: str = "", icon: str = "", eyebrow: str = "", step: tuple[str, str] | None = None) -> str:
@@ -397,6 +549,42 @@ def page_header_html(title: str, subtitle: str = "", icon: str = "", eyebrow: st
 
 def section_head_html(title: str, pill: str = "", small: bool = False) -> str:
     return f'<div class="dm-sect{" s" if small else ""}"><h2>{escape(title)}</h2>{f"<span class=dm-pill>{escape(pill)}</span>" if pill else ""}</div>'
+
+
+def calc_html(rep: dict) -> str:
+    """The "Calculations" tab: a verdict, every row recomputed (quantity x unit price) and the totals recomputed, with the gap on each line.  `rep` = inference.calc_verify.verify_calculations(result)."""
+    n = lambda x: "-" if x is None else f"{x:,.2f}"
+    sm, verdict = rep["summary"], rep["verdict"]
+    head = {"ok": ("ok", "All the calculations match"), "wrong": ("error", (f"1 calculation does not match" if sm['rows_wrong'] + sm['totals_wrong'] == 1 else f"{sm['rows_wrong'] + sm['totals_wrong']} calculations do not match")),
+            "unchecked": ("check", "Nothing could be recomputed")}[verdict]
+    counts = f"{sm['rows_ok'] + sm['rows_wrong']} of {len(rep['rows'])} rows recomputed &middot; {sm['totals_ok'] + sm['totals_wrong']} totals checked"
+    out = [f'<div class="dm-calc"><div class="head dm-up"><span class="dm-status {head[0]}">{escape(head[1])}</span><small>{counts}</small></div>']
+    if rep["rows"]:
+        tr = []
+        for r in rep["rows"]:
+            cls, lab = {"ok": ("", "ok"), "wrong": ("error", "wrong"), "unchecked": ("check", "not checked")}[r["status"]]
+            gap = "" if r["difference"] is None else f"{r['difference']:+,.2f}"
+            hint = f'<div class="why">{escape(r["hint"])}</div>' if r["hint"] and r["status"] != "unchecked" else ""
+            tr.append(f'<tr class="{"bad" if r["status"] == "wrong" else ""}"><td class="dim">{r["n"]}</td><td class="d">{escape(r["description"]) or "-"}{hint}</td>'
+                      f'<td class="r">{escape(r["qty"]) or "-"}</td><td class="r">{escape(r["unit_price"]) or "-"}</td><td class="r">{n(r["expected"])}</td>'
+                      f'<td class="r"><b>{escape(r["amount"]) or "-"}</b></td><td class="r gap {"x" if r["status"] == "wrong" else ""}">{gap}</td>'
+                      f'<td class="r"><span class="dm-status {cls}">{lab}</span></td></tr>')
+        out.append('<div class="tw"><table class="dm-table"><thead><tr><th>#</th><th>Item</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Qty x price</th>'
+                   '<th class="r">Amount read</th><th class="r">Gap</th><th class="r">Result</th></tr></thead><tbody>' + "".join(tr) + '</tbody></table></div>')
+    if rep["totals"]:
+        out.append('<div class="lines">')
+        for i, t in enumerate(rep["totals"]):
+            cls, lab = {"ok": ("", "ok"), "wrong": ("error", "wrong"), "unchecked": ("check", "not checked")}[t["status"]]
+            u = t["unit"]
+            vs = f'<span class="vs">{escape(t["printed_label"])} <b>{n(t["printed"])}</b></span>' if t["printed"] is not None else '<span class="vs"></span>'
+            why = f'<div class="why">{escape(t["hint"])}</div>' if t["hint"] else ""
+            out.append(f'<div class="line {"bad" if t["status"] == "wrong" else ""}" style="animation-delay:{0.1 + i * 0.08:.2f}s"><span class="lab">{escape(t["label"])}{why}</span>'
+                       f'<span class="frm">{escape(t["formula"])}</span><span class="val">{n(t["computed"])}{u}</span>{vs}<span class="dm-status {cls}">{lab}</span></div>')
+        out.append('</div>')
+    if rep["messages"]:
+        out.append('<ul class="msgs">' + "".join(f"<li>{escape(m)}</li>" for m in rep["messages"]) + '</ul>')
+    out.append('</div>')
+    return "".join(out)
 
 
 def note_html(label: str, text: str, tag: str = "") -> str:
@@ -483,22 +671,23 @@ def features_html(items: list[tuple[str, str]] | None = None) -> str:
 
 
 def hero_html() -> str:
-    """Left side of the sign-in page: brand, headline, a still document with its fields boxed, and the three numbered columns."""
+    """Left side of the sign-in page: brand, headline and ONE moving picture: a beam scans a document, the fields appear boxed as it passes, a result chip pops in."""
     boxes = [("12%", "17%", "58%", "10%", "#9dbd00", "#eaf7a4", "TITLE"), ("12%", "37%", "40%", "7%", "#5f7fbf", "#dbe4f3", "DATE"),
-             ("12%", "56%", "64%", "7%", "#3fa066", "#d7efdc", "AMOUNT"), ("12%", "75%", "46%", "7%", "#e0a42a", "#fbe9c0", "IBAN")]
+             ("12%", "56%", "64%", "7%", "#3fa066", "#d7efdc", "AMOUNT"), ("12%", "75%", "46%", "7%", "#e0a42a", "#fbe9c0", "IBAN"),
+             ("62%", "37%", "26%", "7%", "#d2553d", "#fbe0d9", "REF")]
     bx = "".join(f'<div class="bx" style="left:{l};top:{t};width:{w};height:{h};border-color:{c};background:{c}22"><span style="background:{bg}">{n}</span></div>' for l, t, w, h, c, bg, n in boxes)
     lines = '<div class="ln t"></div><div class="ln m"></div><div class="ln s"></div>' + '<div class="ln m"></div><div class="ln"></div><div class="ln s"></div>' * 2
     return (f'<div class="dm-hero dm-up">{brand_html(on_paper=True)}{step_html("00", "Document extraction")}<h1 class="dm-h1">From document <b>to data</b></h1>'
             '<p class="dm-lead">Invoices, receipts, cheques and loan contracts: DocuMind finds every field, checks the numbers against each other and gives you a clean CSV for each type.</p>'
             '<div class="dm-feat">' + "".join(chip_html(t) for t in ("Invoices", "Receipts", "Cheques", "Contracts")) + '</div>'
-            f'<div class="dm-doc">{lines}{bx}</div>{features_html()}</div>')
+            f'<div class="dm-doc">{lines}<div class="bxs">{bx}</div><div class="scan"></div><div class="dm-got"><i></i>5 fields read</div></div>{features_html()}</div>')
 
 
 def reading_html(filename: str, total: int = 1, index: int = 1) -> str:
     """Shown while a document is being read: spinner, the file name, the four stages (underlined one after the other, in CSS), a thin moving bar."""
     stages = ["01 · Finding the type", "02 · Locating the fields", "03 · Reading the text", "04 · Checking the values"]
     steps = "".join(f'<span class="dm-stage cyc" style="animation-delay:{i * 1.2:.1f}s">{escape(s)}</span>' for i, s in enumerate(stages))
-    return (f'<div class="dm-card dm-read dm-up"><div class="dm-spinner"></div><div style="flex:1;min-width:0"><b style="font-family:var(--mono);font-size:13.5px">Reading {escape(filename)}</b> '
+    return (f'<div class="dm-card dm-read dm-up"><div class="dm-miniscan" aria-hidden="true"><b></b><b></b><b></b><i></i></div><div style="flex:1;min-width:0"><b style="font-family:var(--mono);font-size:13.5px">Reading {escape(filename)}</b> '
             f'<span class="dm-muted">({index}/{total})</span><div class="dm-steps">{steps}</div><div class="dm-progress"><i></i></div></div></div>')
 
 

@@ -7,7 +7,7 @@ import numpy as np
 import pytesseract
 from pytesseract import Output
 
-from ..config import OCR_LANG, OCR_PSM, TESSERACT_CMD
+from ..config import OCR_LANG, OCR_PSM, OCR_TEXT_PX, OCR_UPSCALE, TESSERACT_CMD
 
 if TESSERACT_CMD:
     pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
@@ -45,9 +45,15 @@ def resolve_lang(lang: str | None = None) -> str:
     return "+".join(ok) or ("eng" if "eng" in have else sorted(have - {"osd"})[0] if have - {"osd"} else "eng")
 
 
-def run_ocr(gray: np.ndarray, *, scale: float = 1.0, lang: str = OCR_LANG, psm: int = OCR_PSM, handwriting: bool = False) -> list[dict]:
+def run_ocr(gray: np.ndarray, *, scale: float = 1.0, lang: str = OCR_LANG, psm: int = OCR_PSM, handwriting: bool = False, upscale: bool | None = None) -> list[dict]:
+    """`upscale`: enlarge small text before Tesseract (None = the OCR_UPSCALE setting). Every document type reads through here, so a small
+    image or a small crop is enlarged in ONE place; the boxes are mapped back, the caller sees the same coordinates as before."""
+    f, work = 1.0, gray
+    if OCR_UPSCALE if upscale is None else upscale:
+        from ..preprocessing.image import upscale_for_ocr
+        work, f = upscale_for_ocr(gray, target=OCR_TEXT_PX)
     data = pytesseract.image_to_data(
-        gray, lang=resolve_lang(lang), config=f"--oem 3 --psm {psm}", output_type=Output.DICT
+        work, lang=resolve_lang(lang), config=f"--oem 3 --psm {psm}", output_type=Output.DICT
     )
     words: list[dict] = []
     for i, text in enumerate(data["text"]):
@@ -62,10 +68,10 @@ def run_ocr(gray: np.ndarray, *, scale: float = 1.0, lang: str = OCR_LANG, psm: 
             {
                 "text": text,
                 "conf": conf,
-                "x0": x / scale,
-                "y0": y / scale,
-                "x1": (x + w) / scale,
-                "y1": (y + h) / scale,
+                "x0": x / (scale * f),
+                "y0": y / (scale * f),
+                "x1": (x + w) / (scale * f),
+                "y1": (y + h) / (scale * f),
             }
         )
     from .refine import refine_words                      # optional second opinion of the trained model (DOCUMIND_OCR_REFINE, off by default)

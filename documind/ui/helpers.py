@@ -3,14 +3,17 @@ tables, and one CSV per document type (never merged)."""
 from __future__ import annotations
 
 import colorsys
+import functools
 import hashlib
 import io
+import json
 import zipfile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from ..config import PDF_DPI
 from ..inference.export import rows_to_csv
+from ..inference.pdf_export import results_to_pdf
 
 TYPES = ("invoice", "receipt", "cheque", "contract")
 TYPE_LABEL = {"invoice": "Invoice", "receipt": "Receipt", "cheque": "Cheque", "contract": "Contract"}
@@ -131,6 +134,19 @@ def csv_by_type(results: list[dict]) -> dict[str, bytes]:
     for r in results:
         groups.setdefault(type_of(r), []).append(r)
     return {CSV_NAMES.get(t, f"{t}.csv"): rows_to_csv([r["row"] for r in rs], rs[0].get("columns") or list(rs[0]["row"])) for t, rs in groups.items()}
+
+
+DOWNLOAD_FORMATS = ("CSV", "PDF")
+
+
+@functools.lru_cache(maxsize=8)
+def _pdf_cached(blob: str, names: tuple[str, ...]) -> bytes:
+    return results_to_pdf(json.loads(blob), list(names))
+
+
+def pdf_report(results: list[dict], names: list[str] | None = None) -> bytes:
+    """One PDF report for these results (see inference.pdf_export). Cached: the same results are not laid out again at every click of the page."""
+    return _pdf_cached(json.dumps(results, sort_keys=True, default=str, ensure_ascii=False), tuple(names or ()))
 
 
 def zip_files(files: dict[str, bytes]) -> bytes:

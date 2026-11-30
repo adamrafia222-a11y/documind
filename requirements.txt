@@ -40,3 +40,6 @@ protobuf>=7.36.1,<8         # sentencepiece 0.2.3 expects a matching runtime/gen
 # nbformat
 # ipython
 # pgserver            # tests that need PostgreSQL start a throw-away server with it (or set DOCUMIND_TEST_DATABASE_URL)
+
+# optional: reads tiny text (a 376 px wide invoice, letters of 4-6 px) that Tesseract cannot read. ~20 MB, models included, runs locally. OCR_SMALL_ENGINE=off to disable.
+# rapidocr-onnxruntime

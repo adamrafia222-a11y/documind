@@ -22,6 +22,9 @@ import numpy as np
 TARGET_LONG_SIDE = 2400
 MIN_LONG_SIDE = 1600
 MAX_LONG_SIDE = 3600
+TARGET_TEXT_PX = 24         # height of a capital letter that Tesseract reads well
+MAX_UPSCALE = 6.0           # never enlarge more than this (a smaller image than that has no text to find anyway)
+MAX_PIXELS = 40_000_000     # ... nor beyond this many pixels (memory)
 
 
 @dataclass
@@ -100,8 +103,7 @@ def preprocess(
     long_side = max(h, w)
     if resize and (long_side < MIN_LONG_SIDE or long_side > MAX_LONG_SIDE):
         scale = TARGET_LONG_SIDE / long_side
-        interp = cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA
-        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=interp)
+        gray = upscale(gray, scale) if scale > 1 else cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
 
     if remove_shadow:
         gray = remove_shadows(gray)
@@ -112,6 +114,56 @@ def preprocess(
     if binarize:
         gray = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 15)
     return Prepared(image=gray, scale=scale, angle=angle)
+
+
+def estimate_text_height(gray: np.ndarray) -> float | None:
+    """Height in pixels of the letters of the image (without reading it): the tall letters of the blobs that look like characters.
+    None when there is not enough text to tell (blank crop, a picture)."""
+    g = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY) if gray.ndim == 3 else gray
+    k = min(1.0, 3000.0 / max(g.shape))                                   # estimate on at most 3000 px: fast on a big scan
+    if k < 1.0:
+        g = cv2.resize(g, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    dark_text = float(g.mean()) >= 110
+    _, bw = cv2.threshold(g, 0, 255, (cv2.THRESH_BINARY_INV if dark_text else cv2.THRESH_BINARY) + cv2.THRESH_OTSU)
+    n, _, st, _ = cv2.connectedComponentsWithStats(bw, connectivity=8)
+    H, W = g.shape[:2]
+    w, h, area = st[1:, cv2.CC_STAT_WIDTH], st[1:, cv2.CC_STAT_HEIGHT], st[1:, cv2.CC_STAT_AREA]
+    keep = (h >= 2) & (h <= 0.25 * H) & (w <= 0.5 * W) & (area >= 4) & (w / np.maximum(h, 1) < 3.5) & (area >= 0.12 * w * h)   # character-like: not a rule, not a frame, not dust
+    if int(keep.sum()) < 8:
+        return None
+    return float(np.percentile(h[keep], 70)) / k
+
+
+def upscale(gray: np.ndarray, factor: float) -> np.ndarray:
+    """Enlarge by `factor` (> 1) the way that keeps letters sharp: steps of at most 2x with a cubic filter, then a light unsharp mask."""
+    h, w = gray.shape[:2]
+    nh, nw = max(1, round(h * factor)), max(1, round(w * factor))
+    out, cur = gray, 1.0
+    while cur * 2.0 < factor - 1e-6:
+        cur *= 2.0
+        out = cv2.resize(out, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+    out = cv2.resize(out, (nw, nh), interpolation=cv2.INTER_CUBIC)
+    blur = cv2.GaussianBlur(out, (0, 0), 1.2)
+    return cv2.addWeighted(out, 1.6, blur, -0.6, 0)
+
+
+def upscale_for_ocr(gray: np.ndarray, *, target: int = TARGET_TEXT_PX, max_factor: float = MAX_UPSCALE, force: float | None = None) -> tuple[np.ndarray, float]:
+    """Make small text big enough for the OCR.  -> (image to give to the OCR, factor used).
+
+    The factor comes from the height of the letters (target / measured), so a picture that is already big, or a crop that was already
+    enlarged, is left alone (factor 1.0, same array). Coordinates found on the result are divided by the factor to come back to the
+    original image. `force` imposes a factor instead of measuring."""
+    h, w = gray.shape[:2]
+    if force is None:
+        th = estimate_text_height(gray)
+        f = 1.0 if not th else target / th
+    else:
+        f = float(force)
+    f = min(f, max_factor, (MAX_PIXELS / max(h * w, 1)) ** 0.5)
+    if f < 1.15:                                                          # not worth a resampling
+        return gray, 1.0
+    out = upscale(gray, f)
+    return out, out.shape[1] / w
 
 
 def remove_table_lines(gray: np.ndarray) -> tuple[np.ndarray, bool]:
