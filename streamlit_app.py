@@ -1,15 +1,17 @@
-"""DocuMind - the Streamlit front end: sign in / create account, dashboard, read documents, history, profile.
+"""DocuMind - the Streamlit front end: sign in / create account, dashboard, read documents, review queue, history, profile.
 
-    pip install -r requirements-streamlit.txt
+    pip install -r requirements.txt
     streamlit run streamlit_app.py                    # opens http://localhost:8501
 
 Drop invoices, receipts, cheques and loan contracts: the page finds the type (or you choose it), reads the fields, shows them on the picture, lists the
 checks that failed and gives ONE CSV PER DOCUMENT TYPE (invoices.csv, receipts.csv, cheques.csv, contracts.csv: the types are never mixed).
 Signed in, every reading is kept in your history; as a guest you can read but nothing is saved.
+A document with a failed check or a low confidence also goes to the Review queue (sidebar) until you validate or reject it.
 
-Where it runs (sign-in page, "Connection"): "This computer" loads the models and the accounts database inside this process (nothing else to start);
-"API server" talks to the FastAPI server (uvicorn documind.api.main:app). Both use the same account database format, so the HTML page and this one share accounts.
-The pages are in documind/ui/views.py, the look in documind/ui/theme.py, the two backends in documind/ui/backend.py.
+This page does no reading itself: every action (sign in, read, history, profile) goes to the FastAPI server, which owns the models and the PostgreSQL database.
+Start it first in another terminal:   uvicorn documind.api.main:app --port 8000
+The address is http://127.0.0.1:8000 by default (not "localhost": on Windows that waits ~2 s on every call): change it with DOCUMIND_API_URL, or in the "Connection" box of the sign-in page.
+The pages are in documind/ui/views.py, the look in documind/ui/theme.py, the API client in documind/ui/backend.py.
 """
 from __future__ import annotations
 
@@ -33,19 +35,13 @@ st.set_page_config(page_title="DocuMind", page_icon="🧾", layout="wide", initi
 from documind.ui import views as V                             # noqa: E402
 
 
-@st.cache_resource(show_spinner="Loading the models ...")
-def get_service():
-    from documind.inference.service import DocumentService
-    return DocumentService()
-
-
 V.inject_theme()
 V.init_state()
 
 if not (V.signed_in() or st.session_state["guest"]):
-    V.auth_view(get_service)
+    V.auth_view()
 else:
-    backend = V.current_backend(get_service)
+    backend = V.current_backend()
     V.sidebar(backend)
     page = st.session_state["page"] if V.signed_in() else "read"
-    V.guard({"dashboard": V.dashboard_view, "read": V.read_view, "history": V.history_view, "profile": V.profile_view}[page], backend)
+    V.guard({"dashboard": V.dashboard_view, "read": V.read_view, "review": V.review_view, "history": V.history_view, "profile": V.profile_view}[page], backend)

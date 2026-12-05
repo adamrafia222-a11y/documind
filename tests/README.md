@@ -5,7 +5,7 @@ tests/
   conftest.py       shared fixtures (no pretrained OCR download, a throw-away PostgreSQL for the tests that need one)
   data/             sample pictures used by the tests
   unit/             pure functions: no database, no model, no browser. Fast (seconds).
-  integration/      several parts together: PostgreSQL accounts / history, the API, the Streamlit pages (AppTest), the toy training pipeline
+  integration/      several parts together: PostgreSQL accounts / history, the API, the Streamlit pages (AppTest), the OCR training
 ```
 
 Run them from the project folder (the one that contains `documind/`), in the environment where the project is installed:

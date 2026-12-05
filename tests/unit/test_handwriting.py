@@ -22,6 +22,7 @@ class Fake:
 @pytest.fixture
 def fake(monkeypatch):
     def install(text: str) -> Fake:
+        monkeypatch.delenv("DOCUMIND_HANDWRITING", raising=False)               # tests/conftest.py switches the recognizer off; here the (fake) one must be used
         f = Fake(text)
         monkeypatch.setattr(handwriting, "_engine", f)
         monkeypatch.setattr(handwriting, "_tried", True)

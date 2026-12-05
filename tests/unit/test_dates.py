@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 from datetime import date
 
 import pytest
@@ -48,8 +49,22 @@ def test_invoice_date_with_a_month_name():
         assert want in {v["text"] for v in got.values()}, (r, got)
 
 
+_FONT_FILES = {                                # the picture is drawn with a sans, a bold sans and a serif font: DejaVu on Linux, Arial / Times on Windows and macOS
+    "DejaVuSans": ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/arial.ttf", "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"],
+    "DejaVuSans-Bold": ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "C:/Windows/Fonts/arialbd.ttf", "/Library/Fonts/Arial Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
+    "DejaVuSerif": ["/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", "C:/Windows/Fonts/times.ttf", "/Library/Fonts/Times New Roman.ttf", "/System/Library/Fonts/Supplemental/Times New Roman.ttf"],
+}
+
+
+def _font(name: str, size: int = 30):
+    for path in _FONT_FILES[name]:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default(size)
+
+
 def _cheque_png(date_text: str) -> bytes:
-    F = lambda n: ImageFont.truetype(f"/usr/share/fonts/truetype/dejavu/{n}.ttf", 30)
+    F = _font
     im = Image.new("RGB", (1500, 640), (235, 238, 250))
     d = ImageDraw.Draw(im)
     d.text((40, 30), "BANQUE ATLAS - Agence Rabat", font=F("DejaVuSans-Bold"), fill=(0, 0, 0))

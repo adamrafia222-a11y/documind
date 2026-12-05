@@ -1,4 +1,5 @@
-"""FastAPI backend.   Run:  uvicorn documind.api.main:app --reload --port 8000   (docs: http://localhost:8000/docs)"""
+"""FastAPI backend.   Run:  uvicorn documind.api.main:app --reload --port 8000   (docs: http://localhost:8000/docs)
+The Streamlit app (streamlit_app.py) is the front end and uses only this API."""
 from __future__ import annotations
 
 import io
@@ -10,24 +11,14 @@ import psycopg
 import psycopg_pool
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pathlib import Path
 
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from fastapi.staticfiles import StaticFiles
 
 from ..config import MAX_UPLOAD_MB
 from ..inference.extractor import ModelNotFound
 from ..inference.service import CSV_NAMES, DocumentService
 from . import accounts
 
-
-class _NoCacheStatic(StaticFiles):
-    """Static files that the browser must revalidate on every load, so frontend updates show up without a hard refresh."""
-
-    async def get_response(self, path, scope):
-        resp = await super().get_response(path, scope)
-        resp.headers["Cache-Control"] = "no-cache"
-        return resp
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -150,15 +141,7 @@ async def extract_batch(files: list[UploadFile] = File(...), format: str = Query
     return Response(buf.getvalue(), media_type="application/zip", headers={**headers, "Content-Disposition": 'attachment; filename="extractions.zip"'})
 
 
-# ---- web interface (folder `src/` at the project root): http://localhost:8000/app/ ----
-_FRONTEND = Path(__file__).resolve().parents[2] / "src"
-if _FRONTEND.is_dir():
-    app.mount("/app", _NoCacheStatic(directory=_FRONTEND, html=True), name="frontend")
-
-    @app.get("/", include_in_schema=False)
-    def root():
-        return RedirectResponse("/app/")
-else:                                                                   # no HTML page: the root address shows the API documentation
-    @app.get("/", include_in_schema=False)
-    def root():
-        return RedirectResponse("/docs")
+# ---- the front end is the Streamlit app (streamlit run streamlit_app.py); it talks to this API. The root address shows the API documentation.
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse("/docs")

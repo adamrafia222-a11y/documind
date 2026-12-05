@@ -17,7 +17,7 @@ from documind.inference import receipts
 from documind.ocr import crops, metrics, trocr
 from documind.training import train_ocr
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 RECEIPT_GEN, CHEQUE_GEN = ROOT / "scripts" / "generate_receipts.py", ROOT / "scripts" / "generate_cheques.py"
 
 

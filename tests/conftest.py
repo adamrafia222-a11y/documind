@@ -1,4 +1,4 @@
-"""Tests never download a pretrained OCR model (~1.3 GB) and never depend on one being installed.
+"""Tests never download a pretrained OCR model or the handwriting recognizer (~1.3 GB) and never depend on one being installed.
 
 The tests that touch accounts / history need a PostgreSQL server. Either
   * set DOCUMIND_TEST_DATABASE_URL (e.g. postgresql://documind:documind@localhost:5432/documind_test: an empty database that may be written to), or
@@ -15,6 +15,8 @@ import pytest
 @pytest.fixture(autouse=True)
 def _no_pretrained_ocr_download(monkeypatch):
     monkeypatch.setenv("DOCUMIND_PRETRAINED_OCR", "off")
+    monkeypatch.setenv("DOCUMIND_HANDWRITING", "off")           # no handwriting recognizer (torch + 1.3 GB), and so no "handwriting_unavailable" warning in the results; the tests of
+                                                                # that recognizer (tests/unit/test_handwriting.py, test_date_reader.py) set the variable themselves
 
 
 @pytest.fixture(scope="session")

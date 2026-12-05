@@ -1,5 +1,5 @@
 """The pages of the Streamlit front end, driven headlessly with Streamlit's AppTest: sign in / sign up / guest, reading, history, profile.
-The models are replaced by a fake service; the account database is a temporary one (the real LocalBackend and accounts code run).
+The models are replaced by a fake service; the account database is a temporary one (the real API code runs: the pages reach it through FastAPI's TestClient instead of the network).
     pytest -q tests/test_streamlit_pages.py
 """
 import sys
@@ -11,11 +11,15 @@ pytest.importorskip("streamlit")
 import streamlit as st                                                                       # noqa: E402
 from streamlit.testing.v1 import AppTest                                                      # noqa: E402
 
-from documind.api import accounts                                                              # noqa: E402
+from fastapi.testclient import TestClient                                                      # noqa: E402
+
+from documind.api import accounts, main                                                        # noqa: E402
 from documind.inference import service                                                         # noqa: E402
 from documind.inference.extractor import ModelNotFound                                         # noqa: E402
+from documind.ui import views as V                                                             # noqa: E402
+from documind.ui.backend import ApiBackend                                                     # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_router_service import _png                                                           # noqa: E402
 
@@ -41,10 +45,7 @@ class Upload:
 
 
 @pytest.fixture()
-def env(monkeypatch, tmp_path):
-    monkeypatch.setattr(accounts, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(accounts, "DB", tmp_path / "documind.db")
-    monkeypatch.setattr(accounts, "SCANS", tmp_path / "scans")
+def env(monkeypatch, tmp_path, pg_accounts):                                                     # pg_accounts (tests/conftest.py): a fresh PostgreSQL schema + a temporary scans folder
 
     def extract(self, data, filename, doc_type="auto"):
         if filename == "nomodel.png":
@@ -55,6 +56,10 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(service.DocumentService, "available", lambda self: {"invoice": True, "receipt": False, "cheque": True, "contract": False})
     Holder.files = []
     monkeypatch.setattr(st, "file_uploader", lambda *a, **k: Holder.files)
+
+    client, real = TestClient(main.app), ApiBackend                                              # "http://testserver" is the API under test; any other address is really tried
+    monkeypatch.setattr(V, "DEFAULT_API_URL", "http://testserver")
+    monkeypatch.setattr(V, "ApiBackend", lambda url, **k: real(url, session=client) if url.startswith("http://testserver") else real(url, timeout=3))
     return tmp_path
 
 
@@ -63,6 +68,13 @@ def app(**state) -> AppTest:
     for k, v in state.items():
         at.session_state[k] = v
     return at
+
+
+def reload(at, **state):
+    """A browser reload: a new session that keeps the sign-in (and the page). After a page ends with st.rerun() (a delete, a review decision), the AppTest of some
+    Streamlit versions keeps the widgets of the aborted run in its tree and the next .run() fails with KeyError on one of them: a quirk of the test tool, not of the page."""
+    keep = {k: at.session_state[k] for k in ("token", "user", "page", "api_url") if k in at.session_state}
+    return app(**{**keep, **state}).run()
 
 
 def submit(at, label):
@@ -102,8 +114,8 @@ def read(at, names):
 def test_sign_in_page(env):
     at = app().run()
     assert not at.exception and [t.label for t in at.tabs] == ["Sign in", "Create account"]
-    assert {b.label for b in at.button} >= {"Sign in", "Create account", "Continue as a guest  →"}
-    assert any("Read any" in m.value and "rot" in m.value for m in at.markdown) and any("dm-doc" in m.value for m in at.markdown)         # the animated document is there
+    assert {b.label for b in at.button} >= {"Sign in", "Create account", "Continue as a guest"}
+    assert any("DocuMind finds every field" in m.value for m in at.markdown) and any("dm-doc" in m.value for m in at.markdown)         # the animated document is there
     assert len(at.sidebar.button) == 0                                                                                                 # no menu before signing in
 
 
@@ -146,7 +158,7 @@ def test_sign_out_and_sign_in_again(env):
 def test_guest_can_read_but_nothing_is_saved_and_there_is_no_history(env):
     at = app().run()
     at = at.button(key="guest_btn").click().run()
-    assert not at.exception and {b.key for b in at.sidebar.button} == {"nav_read", "to_auth"} and any("Guest mode" in i.value for i in at.info)
+    assert not at.exception and {b.key for b in at.sidebar.button} == {"nav_read", "to_auth"} and any("Guest mode" in m.value for m in at.markdown)
     at = read(at, ["a.png"])
     assert not at.exception and at.session_state["results"][0]["result"]["doc_type"] == "invoice"
     assert accounts.q("SELECT COUNT(*) c FROM history")[0][0]["c"] == 0
@@ -156,7 +168,7 @@ def test_guest_can_read_but_nothing_is_saved_and_there_is_no_history(env):
 
 
 def test_the_connection_can_point_to_an_unreachable_api(env):
-    at = app(conn="API server", api_url="http://127.0.0.1:9").run()
+    at = app(api_url="http://127.0.0.1:9").run()
     at.text_input(key="si_email").input("gogo@example.com")
     at.text_input(key="si_pw").input("secret-pass-1")
     at = submit(at, "Sign in").click().run()
@@ -169,12 +181,13 @@ def test_reading_shows_results_downloads_and_saves_to_the_history(env):
     at = read(at, ["a.png", "chq1.png", "nomodel.png"])
     assert not at.exception
     assert any("Read 2 of 3 documents" in m.value and "saved in your history" in m.value for m in at.markdown)
-    rows = at.dataframe[0].value
-    assert list(rows["file"]) == ["a.png", "chq1.png", "nomodel.png"] and rows["type"].tolist()[:2] == ["Invoice", "Cheque"] and rows["status"].tolist()[2].startswith("ERROR")
+    table = next(m.value for m in at.markdown if 'class="dm-table"' in m.value)                     # the results table is HTML now (a bar for the confidence)
+    assert [n for n in ("a.png", "chq1.png", "nomodel.png") if n in table] == ["a.png", "chq1.png", "nomodel.png"] and table.index("a.png") < table.index("chq1.png") < table.index("nomodel.png")
+    assert table.count(">Invoice<") == 1 and table.count(">Cheque<") == 1 and table.count("dm-status error") == 1 and table.count("dm-status ok") == 2
     labels = [b.label for b in at.get("download_button")]
     assert any("invoices.csv" in x for x in labels) and any("cheques.csv" in x for x in labels) and any("zip" in x for x in labels)        # a CSV per type, never merged
     assert [t.label for t in at.tabs] == ["Picture", "Fields", "Checks", "CSV row", "JSON"]
-    at = [s for s in at.selectbox if s.label == "Document"][0].select_index(2).run()
+    at = at.button(key="sel_next").click().run().button(key="sel_next").click().run()                                                  # Next, Next: the third document, the one that failed
     assert any("not installed" in e.value for e in at.error)                                                                              # the failed one explains itself
     assert accounts.q("SELECT COUNT(*) c FROM history")[0][0]["c"] == 2                                                                  # only the two readings that worked were saved
 
@@ -208,9 +221,8 @@ def test_history_lists_filters_opens_and_deletes(env):
     at = at.checkbox(key=f"hist_sure_{hid}").check().run()
     at = at.button(key=f"hist_del_{hid}").click().run()
     assert not at.exception and accounts.q("SELECT COUNT(*) c FROM history")[0][0]["c"] == 2
-    at.text_input(key="hist_q").input("")
-    at = at.multiselect(key="hist_types").unselect("cheque").run()
-    assert at.dataframe[0].value["File"].tolist() == ["chq2.png", "a.png"]
+    at = reload(at)                                                                                    # no filter any more: the two documents left are listed
+    assert not at.exception and at.dataframe[0].value["File"].tolist() == ["chq2.png", "a.png"]
 
 
 def test_history_csv_export_has_one_file_per_type(env):
@@ -324,3 +336,41 @@ def test_open_a_latest_document_in_the_history(env):
     pick = at.selectbox(key="dash_open").value
     at = at.button(key="dash_open_go").click().run()
     assert not at.exception and at.session_state["page"] == "history" and at.selectbox(key="hist_open_sel").value == pick
+
+
+# ------------------------------------------------------------------------------------------------ review queue
+def note_input(at):
+    return next(t for t in at.text_input if t.key and t.key.startswith("rv_note_"))
+
+
+def test_review_queue_badge_and_validate_and_reject(env):
+    at = signed_in_app()
+    at = read(at, ["a.png", "warn1.png", "warn2.png"])                                      # a.png is clean (auto), the two others have warnings (pending)
+    assert not at.exception
+    assert at.sidebar.button(key="nav_review").label == "Review queue (2)"
+    at = at.sidebar.button(key="nav_review").click().run()
+    assert not at.exception and at.session_state["page"] == "review"
+    assert any("Review queue" in m.value for m in at.markdown) and any("warn1.png" in m.value for m in at.markdown)           # the queue is oldest first
+    assert [r.label for r in at.radio][0] == "Show" and at.radio[0].value == "pending"
+    assert {b.label for b in at.button} >= {"✓ Validate", "✗ Reject"} and "↺ Back to the queue" not in {b.label for b in at.button}
+    note_input(at).input("total checked on the paper")
+    at = submit(at, "✓ Validate").click().run()
+    assert not at.exception and at.sidebar.button(key="nav_review").label == "Review queue (1)"
+    assert any("warn2.png" in m.value for m in at.markdown)                                    # the next document slid into place
+    at = submit(at, "✗ Reject").click().run()
+    assert not at.exception and at.sidebar.button(key="nav_review").label == "Review queue"      # nothing waits any more
+    assert any("Nothing to review" in m.value for m in at.markdown)
+    at = reload(at)
+    at = at.radio[0].set_value("validated").run()
+    assert not at.exception and any("warn1.png" in m.value for m in at.markdown) and note_input(at).value == "total checked on the paper"
+    assert "↺ Back to the queue" in {b.label for b in at.button} and "✓ Validate" not in {b.label for b in at.button}
+    at = submit(at, "↺ Back to the queue").click().run()
+    assert at.sidebar.button(key="nav_review").label == "Review queue (1)"
+
+
+def test_review_queue_is_for_signed_in_people_and_shows_the_status_in_the_history(env):
+    guest = app(guest=True).run()
+    assert "nav_review" not in {b.key for b in guest.sidebar.button}
+    at = read(signed_in_app(), ["warn1.png"])
+    at = at.sidebar.button(key="nav_history").click().run()
+    assert not at.exception and any("To review" in str(df.value.to_dict()) for df in at.dataframe)                   # a "Review" column in the history table

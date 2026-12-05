@@ -1,4 +1,4 @@
-"""Accounts, sessions, extraction history and dataset report (PostgreSQL).
+"""Accounts, sessions, extraction history, review queue and dataset report (PostgreSQL).
 
 The connection comes from DATABASE_URL (see `documind/config.py` and `.env.example`):
     postgresql://documind:documind@localhost:5432/documind
@@ -25,6 +25,12 @@ DB_URL = DATABASE_URL               # tests point this at a throw-away database
 SCHEMA: str | None = None           # optional PostgreSQL schema (the tests use one schema per test); None = the default search_path
 SCANS = DATA_DIR / "scans"          # one folder per account: the original images/PDFs of every scan
 router = APIRouter()
+
+# ---- review queue: every stored document has a review status. A document with a warning or a low average confidence starts "pending" (a person must look at
+# it); a clean, confident one starts "auto" (nothing to do). The person then sets "validated" or "rejected" (or puts it back to "pending").
+REVIEW_CONF = 0.85                                          # below this average confidence a document goes to the queue
+REVIEW_STATUSES = ("pending", "validated", "rejected", "auto")
+REVIEW_SETTABLE = ("pending", "validated", "rejected")      # what a person can choose ("auto" is only ever set by the system)
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS users(
   id      BIGSERIAL PRIMARY KEY,
@@ -52,6 +58,17 @@ CREATE TABLE IF NOT EXISTS history(
   doc_type TEXT NOT NULL DEFAULT 'invoice');
 CREATE INDEX IF NOT EXISTS history_user_idx ON history(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
+""" + f"""
+ALTER TABLE history ADD COLUMN IF NOT EXISTS status TEXT;
+ALTER TABLE history ADD COLUMN IF NOT EXISTS reviewed_at DOUBLE PRECISION;
+ALTER TABLE history ADD COLUMN IF NOT EXISTS review_note TEXT;
+UPDATE history SET status = CASE
+    WHEN COALESCE(CASE WHEN jsonb_typeof(result->'warnings') = 'array' THEN jsonb_array_length(result->'warnings') END, 0) > 0 OR COALESCE(conf, 0) < {REVIEW_CONF}
+    THEN 'pending' ELSE 'auto' END
+  WHERE status IS NULL;
+ALTER TABLE history ALTER COLUMN status SET DEFAULT 'auto';
+ALTER TABLE history ALTER COLUMN status SET NOT NULL;
+CREATE INDEX IF NOT EXISTS history_review_idx ON history(user_id, status, id);
 """
 
 _pools: dict[tuple[str, str | None], ConnectionPool] = {}
@@ -267,9 +284,10 @@ def save_history(user: dict | None, result: dict, ms: int, data: bytes | None = 
     F = result.get("fields", [])
     total = next((f["text"] for f in F if f["label"] in ("TOTAL", "AMOUNT")), "")           # invoices / receipts: TOTAL, cheques: AMOUNT
     conf = sum(f.get("confidence", 0) for f in F) / len(F) if F else 0.0
-    _, hid = q("INSERT INTO history(user_id,file,created,n_fields,conf,n_items,total,ms,result,doc_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+    status = "pending" if result.get("warnings") or conf < REVIEW_CONF else "auto"          # same rule as the migration in _SCHEMA_SQL
+    _, hid = q("INSERT INTO history(user_id,file,created,n_fields,conf,n_items,total,ms,result,doc_type,status) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                (user["id"], result.get("file", "document"), time.time(), len(F), conf, len(result.get("items", [])), total, ms, _jsonb(result),
-                result.get("doc_type", "invoice")))
+                result.get("doc_type", "invoice"), status))
     if data:
         ext = re.sub(r"[^a-z0-9.]", "", Path(result.get("file", "")).suffix.lower())[:6] or ".bin"
         rel = f"{user['id']}/{hid}{ext}"                          # relative to data/scans, always with "/"
@@ -279,18 +297,41 @@ def save_history(user: dict | None, result: dict, ms: int, data: bytes | None = 
         q("UPDATE history SET img=%s WHERE id=%s", (rel, hid))
 
 
+# The lists only need the warnings (and, for the statistics, the fields) of each result: asking PostgreSQL for just those parts, not the whole stored result
+# (every item and box), keeps /history, /review and /stats fast when the history is long. A row copied from an old SQLite file may hold the whole result as a
+# JSON string: for those the whole value comes back and Python picks the parts (see _parts).
+_WARNINGS_SQL = "CASE WHEN jsonb_typeof(result) = 'object' THEN result->'warnings' ELSE result END AS warnings"
+_FIELDS_SQL = "CASE WHEN jsonb_typeof(result) = 'object' THEN result->'fields' ELSE result END AS fields"
+_LIST_COLUMNS = "id,file,created,n_fields,conf,n_items,total,ms,COALESCE(doc_type,'invoice') AS doc_type,img IS NOT NULL AS has_img,status,reviewed_at,review_note," + _WARNINGS_SQL
+
+
+def _parts(r: dict) -> tuple[list, list]:
+    """(warnings, fields) of a row read with _WARNINGS_SQL / _FIELDS_SQL (the second may be missing: then []). Never raises: a damaged value counts as empty."""
+    try:
+        for v in (r.get("fields"), r.get("warnings")):
+            if isinstance(v, (str, bytes)):                       # old SQLite row: the whole result as a JSON string
+                doc = json.loads(v)
+                return list(doc.get("warnings") or []), list(doc.get("fields") or [])
+        w, f = r.get("warnings"), r.get("fields")
+        return (w if isinstance(w, list) else []), (f if isinstance(f, list) else [])
+    except (ValueError, TypeError, AttributeError):
+        return [], []
+
+
+def _list_row(r: dict) -> dict:
+    """A history row as the lists show it: the warnings are replaced by their number and the first three messages (why it needs a look)."""
+    d = dict(r)
+    warns = _parts(d)[0]
+    d.pop("warnings", None)
+    d["n_warnings"] = len(warns)
+    d["reasons"] = [str(w.get("message") or w.get("code") or "") for w in warns[:3] if isinstance(w, dict)]
+    return d
+
+
 @router.get("/history")
 def history(user=Depends(current_user)):
-    rows, _ = q("SELECT id,file,created,n_fields,conf,n_items,total,ms,COALESCE(doc_type,'invoice') AS doc_type,img IS NOT NULL AS has_img,result FROM history WHERE user_id=%s ORDER BY id DESC LIMIT 300", (user["id"],))
-    out = []
-    for r in rows:
-        d = dict(r)
-        try:
-            d["n_warnings"] = len(_as_dict(d.pop("result")).get("warnings", []))
-        except (ValueError, TypeError):
-            d["n_warnings"] = 0
-        out.append(d)
-    return out
+    rows, _ = q(f"SELECT {_LIST_COLUMNS} FROM history WHERE user_id=%s ORDER BY id DESC LIMIT 300", (user["id"],))
+    return [_list_row(r) for r in rows]
 
 
 @router.get("/history/{hid}")
@@ -312,11 +353,55 @@ def history_delete(hid: int, user=Depends(current_user)):
     return {"ok": True}
 
 
+def _review_counts(uid: int) -> dict:
+    rows, _ = q("SELECT status, COUNT(*) AS n FROM history WHERE user_id=%s GROUP BY status", (uid,))
+    counts = {k: 0 for k in REVIEW_STATUSES}
+    for r in rows:
+        counts[r["status"]] = int(r["n"])
+    return counts
+
+
+class ReviewIn(BaseModel):
+    status: str
+    note: str = ""
+
+
+@router.get("/review/counts")
+def review_counts(user=Depends(current_user)):
+    """How many documents are in each review status (the sidebar badge)."""
+    return _review_counts(user["id"])
+
+
+@router.get("/review")
+def review_queue(status: str = "pending", user=Depends(current_user)):
+    """The documents in one review status ("all" for every one) with the counts of every status. The queue itself ("pending") is oldest first, so the
+    person works through it in the order the documents arrived; the other lists are newest first."""
+    if status != "all" and status not in REVIEW_STATUSES:
+        raise HTTPException(422, "status must be one of: " + ", ".join((*REVIEW_STATUSES, "all")))
+    where, args = ("", ()) if status == "all" else (" AND status=%s", (status,))
+    rows, _ = q(f"SELECT {_LIST_COLUMNS} FROM history WHERE user_id=%s{where} ORDER BY id {'ASC' if status == 'pending' else 'DESC'} LIMIT 300", (user["id"], *args))
+    return {"counts": _review_counts(user["id"]), "items": [_list_row(r) for r in rows]}
+
+
+@router.post("/history/{hid}/review")
+def history_review(hid: int, b: ReviewIn, user=Depends(current_user)):
+    """Validate or reject a document (with an optional note), or put it back in the queue. Only the owner can."""
+    status = b.status.strip().lower()
+    if status not in REVIEW_SETTABLE:
+        raise HTTPException(422, "status must be one of: " + ", ".join(REVIEW_SETTABLE))
+    note = b.note.replace("\x00", "").strip()[:500]
+    rows, _ = q("UPDATE history SET status=%s, reviewed_at=%s, review_note=%s WHERE id=%s AND user_id=%s RETURNING id",
+                (status, None if status == "pending" else time.time(), note or None, hid, user["id"]))
+    if not rows:
+        raise HTTPException(404, "Not found")
+    return {"ok": True, "status": status, "counts": _review_counts(user["id"])}
+
+
 @router.get("/stats")
 def stats(user=Depends(current_user)):
     """Everything the profile and dashboard pages draw: totals, documents per day (30 days) and per day and type (90 days), confidence histogram, time and warnings by type,
     the checks that fail most, the fields read with the lowest confidence, a weekday x hour activity map and the latest documents."""
-    rows, _ = q("SELECT id,file,created,conf,ms,COALESCE(doc_type,'invoice') AS doc_type,result FROM history WHERE user_id=%s ORDER BY id", (user["id"],))
+    rows, _ = q(f"SELECT id,file,created,conf,ms,COALESCE(doc_type,'invoice') AS doc_type,{_WARNINGS_SQL},{_FIELDS_SQL} FROM history WHERE user_id=%s ORDER BY id", (user["id"],))
     by_type: dict[str, int] = {}
     per_day: dict[str, int] = {}
     per_day_type: dict[str, dict[str, int]] = {}
@@ -340,16 +425,13 @@ def stats(user=Depends(current_user)):
             per_day[day] = per_day.get(day, 0) + 1
         if r["created"] >= now - 90 * 86400:
             per_day_type.setdefault(day, {})[t] = per_day_type.get(day, {}).get(t, 0) + 1
-        try:
-            res = _as_dict(r["result"])
-        except (ValueError, TypeError):
-            continue
-        if res.get("warnings"):
+        warns, fields = _parts(r)
+        if warns:
             warn += 1
             warn_by_type[t] = warn_by_type.get(t, 0) + 1
-        for w in res.get("warnings", []):
+        for w in warns:
             codes[w.get("code", "?")] = codes.get(w.get("code", "?"), 0) + 1
-        for f in res.get("fields", []):
+        for f in fields:
             if f.get("label") and f.get("confidence") is not None:
                 field_conf.setdefault(f["label"], []).append(float(f["confidence"]))
     n = len(rows)
@@ -373,9 +455,9 @@ def scan_image(hid: int, user=Depends(current_user)):
 
 @router.get("/dataset/export")
 def dataset_export(user=Depends(current_user)):
-    """The signed-in user's scans as a dataset: images/ + dataset.jsonl (fields, items, doc_type) + ONE csv PER TYPE
+    """The signed-in user's scans as a dataset: images/ + dataset.jsonl (fields, items, doc_type, review status) + ONE csv PER TYPE
     (dataset_invoices.csv, dataset_receipts.csv): the columns of different document types are never mixed in one file."""
-    rows, _ = q("SELECT id,file,created,img,result,COALESCE(doc_type,'invoice') AS doc_type FROM history WHERE user_id=%s ORDER BY id", (user["id"],))
+    rows, _ = q("SELECT id,file,created,img,result,status,COALESCE(doc_type,'invoice') AS doc_type FROM history WHERE user_id=%s ORDER BY id", (user["id"],))
     buf, tables = io.BytesIO(), {}
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         lines = []
@@ -385,7 +467,7 @@ def dataset_export(user=Depends(current_user)):
             if scan is not None and scan.exists():
                 name = f"images/{r['id']}_{re.sub(r'[^A-Za-z0-9._-]', '_', r['file'])}"
                 z.write(scan, name)
-            lines.append(json.dumps({"id": r["id"], "doc_type": r["doc_type"], "file": r["file"], "image": name, "created": r["created"],
+            lines.append(json.dumps({"id": r["id"], "doc_type": r["doc_type"], "file": r["file"], "image": name, "created": r["created"], "review": r["status"],
                                      "fields": res.get("fields", []), "items": res.get("items", [])}, ensure_ascii=False))
             tables.setdefault(r["doc_type"], []).append({"id": r["id"], "image": name or "", **res.get("row", {})})
         z.writestr("dataset.jsonl", "\n".join(lines))

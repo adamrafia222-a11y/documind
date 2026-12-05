@@ -66,7 +66,9 @@ def test_nothing_typed_by_a_person_can_inject_html():
 
 def test_css_is_self_contained_and_animations_are_defined():
     css = T.CSS
-    assert css.count("{") == css.count("}") and "http://" not in css and "https://" not in css and "@import" not in css and "url(" not in css          # no CDN, no font to download
+    external = re.findall(r"https?://[^\s\"')]+", css)
+    assert css.count("{") == css.count("}") and css.count("url(") == css.count("@import url(") and all(u.startswith("https://fonts.googleapis.com/") for u in external)       # the Google Fonts stylesheet is the only thing loaded from outside
+    assert css.count("@import") == len(external) and all("@import" not in line or "fonts.googleapis.com" in line for line in css.splitlines())
     defined = set(re.findall(r"@keyframes\s+([\w-]+)", css))
     used = {m for decl in re.findall(r"animation:([^;}]+)", css) for m in re.findall(r"\b(dm-[\w-]+)", decl)}
     assert used and used <= defined, used - defined
@@ -86,10 +88,10 @@ def test_classes_used_by_the_pieces_exist_in_the_css():
 def test_small_helpers():
     assert T.initials("Gogo Dev") == "GD" and T.initials("gogo@example.com") == "GE" and T.initials("") == "?" and T.initials("  ") == "?"
     assert T.avatar_html("Gogo") == T.avatar_html("Gogo") and T.avatar_html("Gogo") != T.avatar_html("Omar")                     # a stable colour per person
-    assert "--to:85" in T.ring_html(85) and "var(--ok)" in T.ring_html(90) and "var(--warn)" in T.ring_html(70) and "var(--bad)" in T.ring_html(30)
+    assert "--to:85" in T.ring_html(85) and "var(--lime)" in T.ring_html(90) and "var(--lime)" in T.ring_html(75) and "var(--warn)" in T.ring_html(70) and "var(--bad)" in T.ring_html(30)
     assert "--to:100" in T.ring_html(180) and "--to:0" in T.ring_html(-5)                                                          # always between 0 and 100
     assert 'style="--to:42"' in T.count_html(42) and "<i>42</i>" in T.count_html(42)                                                 # the real number stays in the page
     assert T.stat_card_html("x", "y", 5).count("dm-count") == 1 and "dm-count" not in T.stat_card_html("x", "y", "5 s")                # only whole numbers count up
-    assert T.type_badge_html("contract").count("📑") == 1 and T.TYPE_COLOR.keys() == T.TYPE_LABEL.keys() == T.TYPE_ICON.keys()
-    assert T.reading_html("a.png", 3, 2).count("dm-step cyc") == 4 and "(2/3)" in T.reading_html("a.png", 3, 2)
+    assert ">Contract<" in T.type_badge_html("contract") and T.TYPE_COLOR.keys() == T.TYPE_LABEL.keys() == T.TYPE_ICON.keys()
+    assert T.reading_html("a.png", 3, 2).count("dm-stage cyc") == 4 and "(2/3)" in T.reading_html("a.png", 3, 2)
     assert T.hero_html().count('class="bx"') == 5 and "dm-scan" not in T.hero_html() and 'class="scan"' in T.hero_html()

@@ -184,7 +184,7 @@ def run(out: Path = DEFAULT_OUT, sources=ALL_SOURCES, receipts: Path | None = No
     return stats
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--sources", default=",".join(ALL_SOURCES), help="comma separated: receipts, cheques, contracts, fatura")
@@ -199,7 +199,11 @@ def main() -> None:
     ap.add_argument("--no-fatura-colored", action="store_true", help="only the white-background FATURA copies")
     ap.add_argument("--check", type=int, default=0, help="read N random val crops per source with Tesseract and print its error rate (0 = skip)")
     ap.add_argument("--seed", type=int, default=0)
-    a = ap.parse_args()
+    return ap
+
+
+def main() -> None:
+    a = build_parser().parse_args()
     st = run(Path(a.out), [s for s in a.sources.split(",") if s], a.receipts and Path(a.receipts), a.cheques and Path(a.cheques), a.fatura and Path(a.fatura),
              a.max_per_source, a.max_eval_per_source, a.pad, a.seed, a.check, a.fatura_mode, not a.no_fatura_colored, contracts=a.contracts and Path(a.contracts))
     print(f"\nWritten to {a.out} in {st['seconds']} s")

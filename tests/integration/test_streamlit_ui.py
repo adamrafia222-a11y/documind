@@ -15,7 +15,7 @@ pytest.importorskip("streamlit")
 from documind.inference import cheques, contracts, receipts                                   # noqa: E402
 from documind.ui import helpers as H                                                           # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_cheques import CHEQUE_BOXES, CHEQUE_TEXT, FakeChequeYolo                            # noqa: E402
 from test_contracts import CONTRACT_BOXES, CONTRACT_TEXT, FakeContractYolo                     # noqa: E402

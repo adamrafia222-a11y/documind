@@ -17,6 +17,7 @@ from ..inference.pdf_export import results_to_pdf
 
 TYPES = ("invoice", "receipt", "cheque", "contract")
 TYPE_LABEL = {"invoice": "Invoice", "receipt": "Receipt", "cheque": "Cheque", "contract": "Contract"}
+REVIEW_LABEL = {"pending": "To review", "validated": "Validated", "rejected": "Rejected", "auto": "Auto-approved"}      # review status -> what the person reads
 CSV_NAMES = {"invoice": "invoices.csv", "receipt": "receipts.csv", "cheque": "cheques.csv", "contract": "contracts.csv"}
 TYPE_COLOR = {"invoice": "#3b82f6", "receipt": "#f59e0b", "cheque": "#10b981", "contract": "#8b5cf6"}
 
@@ -173,7 +174,14 @@ def history_frame(rows: list[dict]) -> list[dict]:
     """Rows for the history table (the column names are the headings the person reads)."""
     return [{"ID": r["id"], "File": r["file"], "Type": TYPE_LABEL.get(r.get("doc_type", "invoice"), r.get("doc_type")), "When": format_when(r.get("created")),
              "Fields": r.get("n_fields", 0), "Confidence": round(100 * float(r.get("conf") or 0.0)), "Warnings": r.get("n_warnings", 0), "Total": r.get("total") or "",
-             "Seconds": round((r.get("ms") or 0) / 1000, 1)} for r in rows]
+             "Seconds": round((r.get("ms") or 0) / 1000, 1), "Review": REVIEW_LABEL.get(r.get("status"), "")} for r in rows]
+
+
+def review_frame(rows: list[dict]) -> list[dict]:
+    """Rows for the review table: the same documents as the history, with WHY each one is here (its first warnings) and the note left by the reviewer."""
+    return [{"ID": r["id"], "File": r["file"], "Type": TYPE_LABEL.get(r.get("doc_type", "invoice"), r.get("doc_type")), "When": format_when(r.get("created")),
+             "Confidence": round(100 * float(r.get("conf") or 0.0)), "Warnings": r.get("n_warnings", 0), "Why": " · ".join(r.get("reasons") or []) or ("no field read" if not r.get("n_fields") else "low confidence" if r.get("status") == "pending" else ""),
+             "Review": REVIEW_LABEL.get(r.get("status"), ""), "Note": r.get("review_note") or ""} for r in rows]
 
 
 def per_day_series(per_day: dict[str, int], days: int = 30, today=None) -> list[tuple[str, int]]:

@@ -145,3 +145,26 @@ def test_gst_table_with_stacked_headers_and_a_total_row():
     f = {x["label"]: x["text"] for x in r["fields"]}
     assert (f["SUB_TOTAL"], f["TAX"], f["TOTAL"]) == ("10000.00", "1800.00", "11800.00")      # tax = CGST + SGST
     assert not any(i["corrected"] for i in it)          # amount != qty x price here (taxes): never "repaired"
+
+
+def _rows(*cells):
+    return [dict(zip(("qty", "unit_price", "vat_amount", "amount"), c)) for c in cells]
+
+
+def test_a_vote_of_shifted_readings_never_breaks_rows_that_add_up():
+    """The other readings of the page had their columns shifted (a unit price in the quantity cell) and agree with each other on wrong values: every row of the chosen
+    reading adds up (1 x 25 000 + 5 000 = 30 000), so nothing may change. (Seen on Windows with Tesseract 5.5: the quantity became 25 000,00.)"""
+    from documind.inference.postprocess import _vote_cells
+    chosen = _rows(("1", "25 000,00", "5 000,00", "30 000,00"), ("1", "5 000,00", "1 000,00", "6 000,00"), ("10", "500,00", "1 000,00", "6 000,00"))
+    shifted = lambda: _rows(("25 000,00", "5 000,00", "5 000,00", "30 000,00"), ("5 000,00", "4 000,00", "1 000,00", "6 000,00"), ("500,00", "1 000,00", "1 000,00", "6 000,00"))
+    before = [dict(r) for r in chosen]
+    assert _vote_cells(chosen, [chosen, shifted(), shifted()]) == [] and chosen == before
+
+
+def test_a_vote_still_repairs_a_row_that_does_not_add_up():
+    from documind.inference.postprocess import _vote_cells
+    chosen = _rows(("2", "250,00", "", "50,00"), ("1", "100,00", "", "100,00"))                # the amount of row 1 lost a digit: 2 x 250 is not 50
+    good = lambda: _rows(("2", "250,00", "", "500,00"), ("1", "100,00", "", "100,00"))
+    out = _vote_cells(chosen, [chosen, good(), good()])
+    assert chosen[0]["amount"] == "500,00" and out == ["row 1: amount 50,00 -> 500,00 (most readings agree)"]
+

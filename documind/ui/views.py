@@ -1,11 +1,12 @@
-"""The pages of the Streamlit front end: sign in / create account, dashboard, read documents, history, profile (dark sidebar, paper page, lime accent: see theme.py).
+"""The pages of the Streamlit front end: sign in / create account, dashboard, read documents, review queue, history, profile (dark sidebar, paper page, lime accent: see theme.py).
 
-Each page is a function; they talk to a backend (documind.ui.backend: in this process or through the API) and never to the database or the models directly.
-State kept in st.session_state: token + user (signed in) or guest, page, results (the last reading), conn / api_url (how to reach the backend).
+Each page is a function; they talk to the FastAPI server through documind.ui.backend and never to the database or the models directly.
+State kept in st.session_state: token + user (signed in) or guest, page, results (the last reading), api_url (where the FastAPI server is).
 """
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -15,13 +16,14 @@ from . import charts as C
 from . import helpers as H
 from . import theme as T
 from ..inference.calc_verify import verify_calculations
-from .backend import ApiBackend, BackendError, LocalBackend
+from .backend import ApiBackend, BackendError
 
-LOCAL, API = "This computer", "API server"
+DEFAULT_API_URL = os.getenv("DOCUMIND_API_URL", "http://127.0.0.1:8000")      # where the FastAPI server runs (can be changed on the sign-in page). 127.0.0.1, not "localhost": on Windows
+                                                                                  # "localhost" is tried as IPv6 first and every new connection waits ~2 s before falling back to IPv4
 EXTENSIONS = ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "pdf"]
-PAGES = [("dashboard", "Dashboard"), ("read", "Read documents"), ("history", "History"), ("profile", "Profile")]
-CRUMBS = {"dashboard": ("Overview", "Dashboard"), "read": ("Intake", "Read documents"), "history": ("Archive", "History"), "profile": ("Account", "Profile")}
-SESSION_KEYS = ("token", "user", "guest", "page", "results", "hist_csv", "hist_results", "export_zip", "dash_days", "dl_format", "hist_format")
+PAGES = [("dashboard", "Dashboard"), ("read", "Read documents"), ("review", "Review queue"), ("history", "History"), ("profile", "Profile")]
+CRUMBS = {"dashboard": ("Overview", "Dashboard"), "read": ("Intake", "Read documents"), "review": ("Quality", "Review queue"), "history": ("Archive", "History"), "profile": ("Account", "Profile")}
+SESSION_KEYS = ("token", "user", "guest", "page", "results", "rv_idx", "rv_filter", "hist_csv", "hist_results", "export_zip", "dash_days", "dl_format", "hist_format")
 
 
 # ------------------------------------------------------------------------------------------------ state
@@ -37,7 +39,7 @@ def page_head(page: str, title: str, subtitle: str = "", step: tuple[str, str] |
 
 
 def init_state() -> None:
-    for k, v in (("conn", LOCAL), ("api_url", "http://localhost:8000"), ("page", "read"), ("results", []), ("guest", False)):
+    for k, v in (("api_url", DEFAULT_API_URL), ("page", "read"), ("results", []), ("guest", False)):
         st.session_state.setdefault(k, v)
 
 
@@ -57,11 +59,31 @@ def end_session() -> None:
     st.session_state.update(guest=False, page="read", results=[])
 
 
-def current_backend(get_service):
-    """The backend chosen on the sign-in page: this computer (models + accounts database in this process) or an API server."""
-    if st.session_state.get("conn") == API:
-        return ApiBackend(st.session_state.get("api_url", "http://localhost:8000"))
-    return LocalBackend(get_service())
+@st.cache_resource(show_spinner=False)
+def _http():
+    """ONE HTTP session for every page and every rerun: the connection to the API stays open (keep-alive) instead of being opened again for each of the 3-4 calls a page makes."""
+    import requests
+    from requests.adapters import HTTPAdapter
+    session = requests.Session()
+    for scheme in ("http://", "https://"):
+        session.mount(scheme, HTTPAdapter(pool_connections=4, pool_maxsize=16))
+    return session
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _models(url: str, _be) -> dict:
+    """Which models are installed: it only changes when someone trains one, so the sidebar asks the API at most every 30 s instead of on every click."""
+    return _be.available()
+
+
+def current_backend() -> ApiBackend:
+    """The FastAPI server whose address is set on the sign-in page (DOCUMIND_API_URL by default)."""
+    return ApiBackend(st.session_state.get("api_url") or DEFAULT_API_URL, session=_http())
+
+
+def _set_api_url() -> None:
+    """Keeps the address in `api_url`, a plain key: a widget's own key is dropped by Streamlit once the sign-in page is gone."""
+    st.session_state["api_url"] = st.session_state["api_url_input"].strip() or DEFAULT_API_URL
 
 
 def guard(fn, *args, **kwargs):
@@ -77,7 +99,7 @@ def guard(fn, *args, **kwargs):
 
 
 # ------------------------------------------------------------------------------------------------ sign in / create account
-def auth_view(get_service) -> None:
+def auth_view() -> None:
     st.markdown(T.AUTH_CSS, unsafe_allow_html=True)                          # no sidebar before signing in
     left, right = st.columns([1.12, 1], gap="large")
     with left:
@@ -86,7 +108,7 @@ def auth_view(get_service) -> None:
         st.markdown('<div style="height:1.4rem"></div>', unsafe_allow_html=True)
         if st.session_state.get("flash"):
             st.info(st.session_state.pop("flash"))
-        be = current_backend(get_service)
+        be = current_backend()
         tab_in, tab_up = st.tabs(["Sign in", "Create account"])
         with tab_in:
             with st.form("signin"):
@@ -127,8 +149,8 @@ def auth_view(get_service) -> None:
             st.session_state["guest"] = True
             st.rerun()
         with st.expander("Connection"):
-            st.radio("Where do the models and the accounts live?", [LOCAL, API], key="conn", help="This computer: nothing else to start. API server: the FastAPI server (uvicorn documind.api.main:app).")
-            st.text_input("API address", key="api_url", disabled=st.session_state["conn"] == LOCAL)
+            st.text_input("API address", value=st.session_state["api_url"], key="api_url_input", on_change=_set_api_url,
+                          help="Where the FastAPI server runs: uvicorn documind.api.main:app --port 8000")
 
 
 # ------------------------------------------------------------------------------------------------ sidebar
@@ -136,14 +158,22 @@ def sidebar(be) -> None:
     with st.sidebar:
         st.markdown(T.brand_html(), unsafe_allow_html=True)
         user = st.session_state.get("user")
+        waiting = 0
+        if user:
+            try:
+                waiting = be.review_counts(st.session_state["token"]).get("pending", 0)
+            except BackendError:                                # the page itself shows the error (or ends a closed session)
+                pass
         for key, label in PAGES:
             if not user and key != "read":
                 continue
+            if key == "review" and waiting:
+                label = f"{label} ({waiting})"
             if st.button(label, key=f"nav_{key}", type="primary" if st.session_state["page"] == key else "secondary"):
                 st.session_state["page"] = key
                 st.rerun()
         try:
-            st.markdown(T.side_label_html("Models") + T.models_html(be.available()), unsafe_allow_html=True)
+            st.markdown(T.side_label_html("Models") + T.models_html(_models(st.session_state["api_url"], be)), unsafe_allow_html=True)
         except BackendError as exc:
             st.error(exc.detail)
         st.markdown(T.sideline_html() + (T.user_chip_html(user["name"], user["email"]) if user else T.user_chip_html("Guest", "Results are not saved")), unsafe_allow_html=True)
@@ -158,7 +188,7 @@ def sidebar(be) -> None:
         elif st.button("Sign in", key="to_auth"):
             st.session_state["guest"] = False
             st.rerun()
-        st.markdown(T.connected_html("this computer" if st.session_state["conn"] == LOCAL else st.session_state["api_url"]), unsafe_allow_html=True)
+        st.markdown(T.connected_html(st.session_state["api_url"]), unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------------------------------------ one result
@@ -273,9 +303,15 @@ def read_view(be) -> None:
             slot.markdown(T.reading_html(f.name, len(files), i), unsafe_allow_html=True)
             entries.append(read_entry(be, token, f.name, f.getvalue(), forced))
         ok = sum(1 for e in entries if e["result"])
-        slot.markdown(T.done_html(f"Read {ok} of {len(entries)} document{'s' if len(entries) > 1 else ''}" + (" — saved in your history" if token and ok else "")), unsafe_allow_html=True)
+        msg = f"Read {ok} of {len(entries)} document{'s' if len(entries) > 1 else ''}" + (" — saved in your history" if token and ok else "")
         st.session_state["results"] = entries
         st.session_state["read_idx"] = 0
+        if token and ok:
+            st.session_state["read_msg"] = msg
+            st.rerun()                                          # the sidebar was drawn before this page ran: draw it again so the Review queue badge counts what was just saved
+        slot.markdown(T.done_html(msg), unsafe_allow_html=True)
+    elif st.session_state.get("read_msg"):
+        st.markdown(T.done_html(st.session_state.pop("read_msg")), unsafe_allow_html=True)       # shown once, right after the page was redrawn
     entries = st.session_state["results"]
     if not entries:
         st.markdown(T.features_html(), unsafe_allow_html=True)
@@ -316,6 +352,70 @@ def read_view(be) -> None:
     if again:
         entries[idx] = read_entry(be, st.session_state.get("token"), e["name"], e["data"], again)
         st.rerun()
+
+
+# ------------------------------------------------------------------------------------------------ review queue
+REVIEW_TABS = ("pending", "validated", "rejected", "auto")
+
+
+def _review_move(delta: int) -> None:
+    st.session_state["rv_idx"] = st.session_state.get("rv_idx", 0) + delta
+
+
+def _review_filter_changed() -> None:
+    st.session_state["rv_idx"] = 0
+
+
+def review_view(be) -> None:
+    """Documents with a warning or a low confidence wait here until a person validates or rejects them (oldest first: the order they arrived)."""
+    token = st.session_state["token"]
+    page_head("review", "Review queue", "Documents DocuMind is not sure about: one with a failed check or a low confidence waits here until you validate or reject it.", eyebrow="Quality")
+    status = st.session_state.get("rv_filter", "pending")                      # the radio below keeps this key: its value is already known when the page starts
+    data = be.review_queue(token, status)
+    counts, rows = data["counts"], data["items"]
+    st.markdown(T.stat_grid_html([("⏳", "To review", counts["pending"], "need a decision"), ("✅", "Validated", counts["validated"], ""),
+                                  ("⛔", "Rejected", counts["rejected"], ""), ("🤖", "Auto-approved", counts["auto"], "no warning, confident")]), unsafe_allow_html=True)
+    st.markdown('<div style="height:.8rem"></div>', unsafe_allow_html=True)
+    st.radio("Show", REVIEW_TABS, format_func=lambda k: f"{H.REVIEW_LABEL[k]} ({counts[k]})", horizontal=True, key="rv_filter", on_change=_review_filter_changed, label_visibility="collapsed")
+    if not rows:
+        if status == "pending":
+            st.markdown(T.empty_html("✅", "Nothing to review", "Every document is validated, rejected or was clean from the start."), unsafe_allow_html=True)
+        else:
+            st.markdown(T.empty_html("🗂️", "Nothing here", "No document has this status."), unsafe_allow_html=True)
+        return
+    cfg = {"Confidence": st.column_config.ProgressColumn("Confidence", min_value=0, max_value=100, format="%d%%")} if hasattr(st.column_config, "ProgressColumn") else {}
+    st.dataframe(pd.DataFrame(H.review_frame(rows)), hide_index=True, column_config=cfg)
+
+    n = len(rows)
+    idx = min(max(int(st.session_state.get("rv_idx", 0)), 0), n - 1)         # after a decision the next document slides into the same place
+    st.session_state["rv_idx"] = idx
+    r = rows[idx]
+    hid = r["id"]
+    h1, h2, h3 = st.columns([6, 1.1, 1.1])
+    h1.markdown(T.section_head_html("Selected document", f"{idx + 1} of {n}"), unsafe_allow_html=True)
+    h2.markdown('<div style="height:36px"></div>', unsafe_allow_html=True)
+    h3.markdown('<div style="height:36px"></div>', unsafe_allow_html=True)
+    h2.button("← Previous", key="rv_prev", disabled=idx == 0, on_click=_review_move, args=(-1,))
+    h3.button("Next →", key="rv_next", disabled=idx >= n - 1, on_click=_review_move, args=(1,))
+
+    st.markdown(T.chip_html(f"{r['file']} · {H.REVIEW_LABEL.get(r['status'], r['status'])}" + (f" · {H.format_when(r['reviewed_at'])}" if r.get("reviewed_at") else "")), unsafe_allow_html=True)
+    decision = None
+    with st.form(f"rv_form_{hid}"):
+        note = st.text_input("Note (optional)", value=r.get("review_note") or "", key=f"rv_note_{hid}", max_chars=500, placeholder="what you checked, what is wrong ...")
+        c1, c2, c3, _ = st.columns([1.2, 1.2, 1.5, 4])
+        if r["status"] != "validated" and c1.form_submit_button("✓ Validate", type="primary"):
+            decision = "validated"
+        if r["status"] != "rejected" and c2.form_submit_button("✗ Reject"):
+            decision = "rejected"
+        if r["status"] != "pending" and c3.form_submit_button("↺ Back to the queue"):
+            decision = "pending"
+    if decision:
+        be.set_review(token, hid, decision, note)
+        st.toast({"validated": "Validated", "rejected": "Rejected", "pending": "Back in the queue"}[decision])
+        st.rerun()
+    item = be.history_item(token, hid)
+    img = be.history_image(token, hid) if r.get("has_img") else None
+    result_view(item["result"], img, item["file"], key=f"rv{hid}")
 
 
 # ------------------------------------------------------------------------------------------------ dashboard

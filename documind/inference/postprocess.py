@@ -647,11 +647,21 @@ def _extract_by_columns(words: list[dict], width: float, height: float, page: in
             if got[0]:
                 return got
     nums = lambda ln: sum(_num(w["text"]) or bool(_PCT.match(w["text"])) for w in ln["words"])
-    for d0 in [i for i, ln in enumerate(lines) if nums(ln) >= 3][:4]:               # no readable header: the first rows that look like rows of a table
+    for d0 in [i for i, ln in enumerate(lines) if nums(ln) >= 3 and not _totals_lead(ln)][:4]:       # no readable header: the first rows that look like rows of a table
         got = _read_columns(lines, d0 - 1, [], width, page, h, headerless=True)
         if len(got[0]) >= 2:
             return got
     return [], -1, {}
+
+
+_TOTALS_LEAD = _TAXWORDS | {"subtotal", "total", "grandtotal", "salestax", "shipping", "freight"}
+
+
+def _totals_lead(ln: dict) -> bool:
+    """A line that starts like a line of the totals block (Subtotal, Sales Tax 6%, Tax, Total ...): without a header it is not the first row of a table of goods,
+    otherwise the totals block itself would be read as a table and the totals searched after it."""
+    lead = [re.sub(r"[^a-z]", "", w["text"].lower()) for w in ln["words"][:2]]
+    return bool(lead) and (lead[0] in _TOTALS_LEAD or "".join(lead) in _TOTALS_LEAD)
 
 
 def _read_columns(lines: list[dict], z: int, cols: list[dict], width: float, page: int, h: float, headerless: bool = False) -> tuple[list[dict], int, dict]:
@@ -1081,6 +1091,8 @@ def extract_line_items(words: list[dict], width: float, height: float, page: int
     nums = lambda r: [(it.get("qty"), it.get("unit_price"), it.get("amount")) for it in r[0]]
     if cols is not None and best is old and cols[0] and nums(cols) == nums(old):
         best = cols            # the two readers agree on every number: the column reader attaches the wrapped lines of a description to the right row
+    if best[0] and all(_totals_lead({"words": [{"text": t} for t in str(it.get("description", "")).split()[:2]]}) for it in best[0]):
+        return [], -1, {}      # a "table" whose rows are all Subtotal / Tax / Total lines is the totals block: no goods, and the totals must be searched from the top
     return best
 
 
@@ -1327,9 +1339,16 @@ def _totals_from_rows(items: list[dict], totals: dict, page: int) -> None:
         put("TAX", round(sum(r[2] for r in rows), 2))
 
 
+def _row_ok(it: dict) -> bool:
+    a, q, p = _val(str(it.get("amount", ""))), _val(str(it.get("qty", ""))), _val(str(it.get("unit_price", "")))
+    return None not in (a, q, p) and bool(q) and _row_consistent(it, a, q, p)
+
+
 def _vote_cells(items: list[dict], candidates: list[list[dict]]) -> list[str]:
     """The same small page read several times (sizes / cleanups) makes different digit mistakes. For every cell of the chosen table the value that
-    most of the readings give wins (at least two, and more than the chosen one). Only readings with the same number of rows take part. -> what changed."""
+    most of the readings give wins (at least two, and more than the chosen one). Only readings with the same number of rows take part. -> what changed.
+    A vote never breaks a row whose arithmetic already works: when the other readings have their columns shifted (a unit price in the quantity cell) they can
+    agree with each other on wrong values, and a row that adds up (1 x 25 000 + 5 000 = 30 000) is the best evidence that the chosen reading is right."""
     same = [c for c in candidates if len(c) == len(items) and c and c is not items]
     if len(same) < 2:
         return []
@@ -1347,8 +1366,12 @@ def _vote_cells(items: list[dict], candidates: list[list[dict]]) -> list[str]:
             top = max(cnt, key=lambda v: cnt[v])
             if nums[0] != top and cnt[top] >= 2 and cnt[top] > cnt.get(nums[0], 0):
                 txt = next(str(v) for v, nv in zip(vals, nums) if nv == top)
-                out.append(f"row {i + 1}: {k} {it.get(k)} -> {txt} (most readings agree)")
+                was, before = it.get(k), _row_ok(it)
                 it[k] = txt
+                if before and not _row_ok(it):
+                    it[k] = was                                       # the row added up, and no longer does with the voted value: keep what was read
+                    continue
+                out.append(f"row {i + 1}: {k} {was} -> {txt} (most readings agree)")
     return out
 
 

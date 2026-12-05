@@ -1,4 +1,4 @@
-# DocuMind - ONE requirements file for everything (API + web front end, PostgreSQL, models, receipt / cheque / contract detectors, OCR training).
+# DocuMind - ONE requirements file for everything (FastAPI server, Streamlit front end, PostgreSQL, models, receipt / cheque / contract detectors, OCR training).
 #   pip install -r requirements.txt
 # Install it in the environment that has the GPU build of PyTorch (e.g. pytorch_gpu): ultralytics and transformers use that PyTorch.
 # Not a pip package: the Tesseract program itself (Windows: https://github.com/UB-Mannheim/tesseract/wiki, then set TESSERACT_CMD if it is not on the PATH).
@@ -7,6 +7,11 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
 python-multipart>=0.0.9
+
+# ---- Streamlit front end (streamlit_app.py): it only talks to the API, with `requests`
+streamlit>=1.40
+requests>=2.31
+
 numpy>=1.26
 pandas>=2.1
 pytesseract>=0.3.10

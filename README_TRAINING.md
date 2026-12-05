@@ -293,7 +293,7 @@ The default target is `--target 0.90` on both validation **and** test. If it is 
 ```powershell
 python -m documind.inference.cli invoice1.jpg scan.pdf -o result.csv     # read files -> one CSV
 uvicorn documind.api.main:app --reload --port 8000                       # the API  (http://localhost:8000/docs)
-uvicorn documind.api.main:app --port 8000                                  # the web app (http://localhost:8000/app/), in another terminal (needs PostgreSQL: docker compose up -d)
+streamlit run streamlit_app.py                                           # the web app (http://localhost:8501), in another terminal: it uses the API above (which needs PostgreSQL: docker compose up -d)
 ```
 
 **Picture reconstruction.** Every upload is straightened (page cut out, turned upright, lighting evened out) before reading.
@@ -342,7 +342,7 @@ python -m documind.training.evaluate_ocr
 
 # --- run
 uvicorn documind.api.main:app --reload --port 8000
-uvicorn documind.api.main:app --port 8000        # http://localhost:8000/app/
+streamlit run streamlit_app.py                  # http://localhost:8501  (talks to the API on http://127.0.0.1:8000; DOCUMIND_API_URL changes the address)
 ```
 
 ---------------------------------------------------------------------------------------------------

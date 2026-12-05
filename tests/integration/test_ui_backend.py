@@ -1,4 +1,4 @@
-"""The two backends of the front end (in this process / through the API) must behave the same: one scenario, run against both.
+"""The API backend of the Streamlit front end (every call goes through the FastAPI server, here its TestClient): accounts, history, guests, errors.
     pytest -q tests/test_ui_backend.py
 """
 import io
@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from documind.api import accounts, main
 from documind.inference import service
 from documind.inference.extractor import ModelNotFound
-from documind.ui.backend import ApiBackend, BackendError, LocalBackend
+from documind.ui.backend import ApiBackend, BackendError
 
 
 def fake_result(name, doc_type="invoice"):
@@ -18,11 +18,8 @@ def fake_result(name, doc_type="invoice"):
             "items": [], "warnings": [{"code": "w", "message": "check this"}], "row": {"file": name, "TOTAL": "10,00"}, "columns": ["file", "TOTAL"], "pages": [{"page": 1, "size": [10, 10]}]}
 
 
-@pytest.fixture(params=["local", "api"])
-def be(request, monkeypatch, tmp_path):
-    monkeypatch.setattr(accounts, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(accounts, "DB", tmp_path / "documind.db")
-    monkeypatch.setattr(accounts, "SCANS", tmp_path / "scans")
+@pytest.fixture()
+def be(monkeypatch, tmp_path, pg_accounts):                                                      # pg_accounts (tests/conftest.py): a fresh PostgreSQL schema + a temporary scans folder
 
     def extract(self, data, filename, doc_type="auto"):
         if filename == "nomodel.png":
@@ -32,10 +29,10 @@ def be(request, monkeypatch, tmp_path):
         return fake_result(filename, "cheque" if doc_type == "cheque" else "invoice")
     monkeypatch.setattr(service.DocumentService, "extract", extract)
     monkeypatch.setattr(service.DocumentService, "available", lambda self: {"invoice": True, "receipt": False, "cheque": True, "contract": False})
-    return LocalBackend(service.DocumentService()) if request.param == "local" else ApiBackend("", session=TestClient(main.app))
+    return ApiBackend("", session=TestClient(main.app))
 
 
-def test_the_whole_account_life_is_the_same_on_both_backends(be):
+def test_the_whole_account_life_through_the_api(be):
     assert be.available()["cheque"] is True
     s = be.register("Gogo", "gogo@example.com", "secret-pass-1")
     tok = s["token"]

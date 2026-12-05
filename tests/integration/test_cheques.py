@@ -18,10 +18,10 @@ from PIL import Image
 from documind.api import accounts, main
 from documind.data import prepare_cheques
 from documind.data.prepare_receipts import run
-from documind.inference import cheques, receipts, router, service
+from documind.inference import cheques, date_reader, receipts, router, service
 from documind.training import train_cheques, train_receipts
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 GENERATOR = ROOT / "scripts" / "generate_cheques.py"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_router_service import FakeInvoice, FakeYolo, OCR_TEXT, _png                      # noqa: E402  (fakes of the receipt / invoice tests)
@@ -160,6 +160,7 @@ def client(monkeypatch, tmp_path, pg_accounts):
     monkeypatch.setattr(cheques, "_model", FakeChequeYolo())
     monkeypatch.setattr(cheques, "model_available", lambda path=cheques.MODEL_PATH: True)
     monkeypatch.setattr(cheques, "ocr_box", lambda img, xyxy, **kw: by_box.get(tuple(int(v) for v in xyxy), ""))
+    monkeypatch.setattr(date_reader, "read_date_box", lambda img, xyxy, lang=None, **kw: {"text": by_box.get(tuple(int(v) for v in xyxy), ""), "readings": None})      # the date box has its own reader
     monkeypatch.setattr(receipts, "_model", FakeYolo())
     monkeypatch.setattr(receipts, "model_available", lambda path=receipts.MODEL_PATH: True)
     monkeypatch.setattr(receipts, "ocr_box", lambda img, xyxy, **kw: OCR_TEXT[tuple(int(v) for v in xyxy)])
