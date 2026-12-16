@@ -120,9 +120,26 @@ def _union(boxes: list[list[float]]) -> list[float]:
     return [round(float(v), 1) for v in (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))]
 
 
+def _split_signatures(dets: list[tuple], width: float) -> list[tuple]:
+    """Two signature boxes side by side that the detector gave to the SAME party (the other party then looks unsigned): the left one is the lender's, the right one the
+    borrower's (the layout of the contracts it was trained on). Anything else (one box, two classes, boxes one above the other) is left as it is."""
+    sig = [i for i, d in enumerate(dets) if d[0] in ("signature_lender", "signature_borrower")]
+    if len(sig) != 2 or dets[sig[0]][0] != dets[sig[1]][0]:
+        return dets
+    a, b = sorted(sig, key=lambda i: dets[i][1][0])
+    cx = lambda i: (dets[i][1][0] + dets[i][1][2]) / 2
+    if cx(b) - cx(a) < 0.25 * width:
+        return dets
+    out = list(dets)
+    out[a] = ("signature_lender", dets[a][1], dets[a][2])
+    out[b] = ("signature_borrower", dets[b][1], dets[b][2])
+    return out
+
+
 def fields_from_boxes(img, dets: list[tuple], angle: float | None = None, lang: str | None = None) -> dict:
     """dets: [(class_name, [x0, y0, x1, y1], confidence)] -> {class: {"value", "raw_text", "box_confidence", "bbox", "n_boxes"}}.
     One line per box, joined in reading order (`angle` = page tilt, measured on the picture when not given)."""
+    dets = _split_signatures(dets, img.width)
     by: dict[str, list[tuple]] = {}
     for name, xyxy, conf in dets:
         if name in FIELD_LABELS:
@@ -181,7 +198,30 @@ def merge_readings(got: dict, text_fields: dict) -> dict:
         have = out.get(name)
         if have is None or (name not in NO_TEXT and not _readable(name, have.get("raw_text", ""))):
             out[name] = f
+    _choose_amount_reading(out, text_fields)
     return out
+
+
+def _words_value(*fields: dict | None) -> float | None:
+    for f in fields:
+        w = (words_to_number(f.get("raw_text", "")) or english_words_to_number(f.get("raw_text", ""))) if f else None
+        if w:
+            return w[0] + w[1] / 100
+    return None
+
+
+def _choose_amount_reading(out: dict, text_fields: dict) -> None:
+    """The amount is read twice: its box (detector + OCR) and the sentence it sits in (text reading). When the two disagree, the amount in WORDS (an independent
+    reading of the same sum) says which one is right: the figures that match it are kept and the other reading is mentioned in a warning (`replaced`). When neither
+    matches, or the words cannot be read, nothing changes and the usual check reports the mismatch."""
+    box, text = out.get("amount"), text_fields.get("amount")
+    if not box or not text or box is text:
+        return
+    b, t, w = parse_amount(box.get("raw_text", "")), parse_amount(text.get("raw_text", "")), _words_value(out.get("amount_words"), text_fields.get("amount_words"))
+    if None in (b, t, w) or abs(b - t) < 0.005:
+        return
+    if abs(t - w) < 0.005 and abs(b - w) >= 0.005:
+        out["amount"] = {**text, "source": "text", "replaced": box.get("raw_text", "")}
 
 
 def interpret(got: dict, not_applicable: set | frozenset = frozenset()) -> dict:
@@ -197,12 +237,15 @@ def interpret(got: dict, not_applicable: set | frozenset = frozenset()) -> dict:
         wv = words[0] + words[1] / 100
         checks["amount_match"] = abs(wv - amount) < 0.005
         if not checks["amount_match"]:
-            warnings.append({"code": "amount_mismatch", "message": f"The amount in figures ({amount:,.2f}) and in words ({wv:,.2f}) are different."})
+            warnings.append({"code": "amount_mismatch", "message": f"The amount in figures ({amount:,.2f}) and in words ({wv:,.2f}) are different. The figures were read as '{g('amount')}', the words as '{g('amount_words')}': check both on the picture."})
     else:
         checks["amount_match"] = None
         if "amount" in got and "amount_words" in got:
             warnings.append({"code": "amount_not_checked", "message": "The amount in figures and in words could not both be read as numbers, so they were not compared."})
     v["amount_check"] = {True: "ok", False: "mismatch", None: "not checked"}[checks["amount_match"]]
+    if (got.get("amount") or {}).get("replaced"):
+        warnings.append({"code": "amount_reread", "message": f"The amount box was read as '{got['amount']['replaced']}', which does not match the amount in words; the sentence of the contract gives "
+                                                            f"'{g('amount')}', which does. That reading is used: check it on the picture."})
 
     rate, months = (parse_rate(g("interest_rate")) if "interest_rate" in got else None), (parse_duration(g("duration")) if "duration" in got else None)
     pay = parse_amount(g("monthly_payment")) if "monthly_payment" in got else None

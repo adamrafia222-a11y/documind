@@ -20,6 +20,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
 
 from ..config import DATA_DIR, DATABASE_URL, REPORTS_DIR
+from ..inference.export import keep_columns
 
 DB_URL = DATABASE_URL               # tests point this at a throw-away database
 SCHEMA: str | None = None           # optional PostgreSQL schema (the tests use one schema per test); None = the default search_path
@@ -472,7 +473,7 @@ def dataset_export(user=Depends(current_user)):
             tables.setdefault(r["doc_type"], []).append({"id": r["id"], "image": name or "", **res.get("row", {})})
         z.writestr("dataset.jsonl", "\n".join(lines))
         for doc_type, table in tables.items():
-            keys = list(dict.fromkeys(k for t in table for k in t))
+            keys = keep_columns(list(dict.fromkeys(k for t in table for k in t)))
             out = io.StringIO()
             w = csv.DictWriter(out, keys, extrasaction="ignore")
             w.writeheader(); w.writerows(table)

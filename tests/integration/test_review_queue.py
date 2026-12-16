@@ -100,3 +100,13 @@ def test_an_older_database_is_migrated_the_first_time_it_is_opened(client):
     rows = {r["file"]: r["status"] for r in client.get("/history", headers=h).json()}
     assert rows == {"clean.png": "auto", "warned.png": "pending", "unsure.png": "pending"}
     assert client.post(f"/history/{client.get('/review', headers=h).json()['items'][0]['id']}/review", json={"status": "validated"}, headers=h).status_code == 200
+
+
+def test_the_dataset_export_has_no_gst_columns(client):
+    h, user = signup(client)
+    res = fake_result("a.png")
+    res["row"] = {"file": "a.png", "TOTAL": "118,00", "GST": "18,00", "GSTIN_BUYER": "27AAAPL1234C1ZV", "GSTIN_SELLER": "29BBBPL1234C1ZV"}
+    accounts.save_history(user, res, 1000)
+    z = zipfile.ZipFile(io.BytesIO(client.get("/dataset/export", headers=h).content))
+    head = z.read("dataset_invoices.csv").decode("utf-8-sig").splitlines()[0].split(",")
+    assert "TOTAL" in head and not {"GST", "GSTIN_BUYER", "GSTIN_SELLER", "GSTIN"} & set(head)

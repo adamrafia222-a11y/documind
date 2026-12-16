@@ -40,7 +40,7 @@ html,body,.stApp{background-color:var(--paper)!important;color:var(--ink);color-
 .stApp p{font-size:14px}
 header[data-testid="stHeader"]{background:transparent;height:58px}
 [data-testid="stAppDeployButton"],.stDeployButton,#MainMenu,footer{display:none!important}
-.block-container{max-width:1136px;margin:0 auto 0 0!important;padding:6.6rem 42px 4rem!important}
+.block-container{max-width:1136px;margin:0 auto!important;padding:6.6rem 42px 4rem!important}
 a{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 hr{border-color:var(--line)!important;margin:1.4rem 0!important}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--lime)!important;outline-offset:2px}

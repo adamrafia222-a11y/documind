@@ -133,10 +133,15 @@ def _parse_iso(dmy: str):
 
 
 def parse_amount(text: str) -> float | None:
-    """'12 345,50' / '1200.5' / '450' -> 12345.5 / 1200.5 / 450.0; None if there is no number."""
-    t = (text or "").replace("\u00a0", " ").strip()
+    """'12 345,50' / '1200.5' / '450' -> 12345.5 / 1200.5 / 450.0; None if there is no number.
+    Any kind of space separates thousands (the narrow no-break space of French typography too), and a dot or comma followed by exactly three digits is a thousands mark,
+    never decimals (an amount has two): '20.000 MAD' and '20,000 MAD' are 20000, not 20.00."""
+    t = re.sub(r"\s+", " ", text or "").strip()                                       # \s covers U+00A0, U+202F (narrow no-break), U+2009 (thin) ...
     t = re.sub(r"(\d)\s*[-–—_]+\s*(\d{2})(?!\d)", r"\1.\2", t)               # 100-00 / 100—00 = 100.00 (pounds-pence with a dash)
     t = re.sub(r"(?<=\d)\s(\d{2})(?!\d)(?=\s*(?:MAD|DHS?|EUR|GBP|USD|[£$€])?\s*$)", r".\1", t)      # "150 00" / "1 250 00": a last group of TWO digits is the cents, not thousands
+    g = re.search(r"(?<![\d.,])([1-9]\d{0,2}(?:[.,]\d{3})+)(?:[.,](\d{1,2}))?(?!\d)", t)       # 20.000 / 20,000 / 1.234.567,89 / 1,234.50
+    if g:
+        return float(re.sub(r"[.,]", "", g.group(1)) + ("." + g.group(2) if g.group(2) else ""))
     m = re.search(r"\d[\d ]*(?:[.,]\d{1,2})?", t)
     if not m:
         return None

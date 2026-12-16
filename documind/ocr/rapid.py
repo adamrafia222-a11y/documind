@@ -23,8 +23,34 @@ _ENGINE = None
 _FAILED = False
 
 
+def mode() -> str:
+    """OCR_ENGINE: which engine reads the PAGE.
+        auto       (default) Tesseract reads; RapidOCR takes over (or adds a reading) only when the letters are tiny
+        rapid      RapidOCR reads every page; Tesseract only when RapidOCR is not installed, fails, or finds too few words (and for the orientation of a page)
+        tesseract  Tesseract only, RapidOCR never
+    The fields (boxes) are read by DOCUMIND_OCR (documind.inference.receipts.ocr_box): `trocr` = your trained model alone, no Tesseract."""
+    m = os.getenv("OCR_ENGINE", "auto").strip().lower()
+    return m if m in ("auto", "rapid", "tesseract") else "auto"
+
+
 def enabled() -> bool:
-    return os.getenv("OCR_SMALL_ENGINE", "auto").lower() not in ("off", "0", "false", "no", "tesseract")
+    return mode() != "tesseract" and os.getenv("OCR_SMALL_ENGINE", "auto").lower() not in ("off", "0", "false", "no", "tesseract")
+
+
+def page_text(words: list[dict]) -> str:
+    """The words of a page as lines of text (top to bottom, left to right): what the router needs to look for key words."""
+    if not words:
+        return ""
+    hs = sorted(max(1.0, w["y1"] - w["y0"]) for w in words)
+    tol = 0.6 * hs[len(hs) // 2]
+    lines: list[list[dict]] = []
+    for w in sorted(words, key=lambda w: (w["y0"] + w["y1"]) / 2):
+        cy = (w["y0"] + w["y1"]) / 2
+        if lines and abs(cy - sum((x["y0"] + x["y1"]) / 2 for x in lines[-1]) / len(lines[-1])) <= tol:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    return "\n".join(" ".join(w["text"] for w in sorted(ln, key=lambda w: w["x0"])) for ln in lines)
 
 
 def available() -> bool:
@@ -108,6 +134,8 @@ def wanted(img: np.ndarray) -> tuple[bool, bool]:
     """-> (use it as THE reading, use it as one more reading). Both False when it is off, not installed, or the text is big enough for Tesseract."""
     if not enabled() or not available():
         return False, False
+    if mode() == "rapid":                                       # OCR_ENGINE=rapid: it is THE reading of every page, whatever the size of the letters
+        return True, True
     th = text_height(img)
     if th is None:
         return False, False

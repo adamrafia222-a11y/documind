@@ -163,16 +163,18 @@ class FieldExtractor:
             canon = None
         h, w = img.shape[:2]
         prep = preprocess(img)                                   # full pre-processing (with deskew)
-        words = run_ocr(prep.image, scale=prep.scale, lang=self.lang, psm=self.psm, handwriting=True)
         text_px = rapid.text_height(img) if rapid.enabled() else None
-        rapid_primary, rapid_extra = rapid.wanted(img)             # tiny letters: Tesseract returns noise, the small-text reader (RapidOCR) is used when installed
+        rapid_primary, rapid_extra = rapid.wanted(img)             # tiny letters (or OCR_ENGINE=rapid): the RapidOCR reader is THE reading when it is installed
         rapid_makers = self._rapid_makers(img) if (rapid_primary or rapid_extra) else []
+        words = None
         if rapid_primary and abs(prep.angle) < 3.0:
             rw = rapid_makers[0]()
             if len(rw) >= 10:
                 words = rw
         else:
             rapid_primary = False
+        if words is None:                                          # Tesseract reads the page only when RapidOCR is not the reading (off, not installed, too few words, a tilted page)
+            words = run_ocr(prep.image, scale=prep.scale, lang=self.lang, psm=self.psm, handwriting=True)
         if self.rebuild_words:
             words = reconstruct.reconstruct_words(prep.image, words, prep.scale)      # Stage B: re-read by the trained recognizer, canonical spelling
         # one box per field (like the receipts, cheques, contracts), each box read by the OCR engines
@@ -189,7 +191,7 @@ class FieldExtractor:
             post = None
             makers = self._reading_makers(prep, words, img)
             if rapid_primary:
-                makers = rapid_makers + makers
+                makers = rapid_makers + ([] if rapid.mode() == "rapid" else makers)       # OCR_ENGINE=rapid: only the RapidOCR readings (every size); Tesseract's extra readings are left out
             elif rapid_extra:
                 makers = makers[:1] + rapid_makers + makers[1:]
             need = len(rapid_makers) if rapid_primary else 0

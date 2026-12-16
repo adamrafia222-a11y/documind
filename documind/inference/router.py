@@ -87,7 +87,17 @@ def _first_page(data: bytes, filename: str) -> np.ndarray:
 
 
 def quick_text(img: np.ndarray, max_side: int = 1400) -> str:
-    """One fast, low-resolution Tesseract pass (a second or so), only used to look for key words."""
+    """One fast, low-resolution pass (a second or so), only used to look for key words: RapidOCR with OCR_ENGINE=rapid (Tesseract if it finds nothing), else Tesseract."""
+    from ..ocr import rapid
+    if rapid.mode() == "rapid" and rapid.enabled() and rapid.available():
+        try:
+            h, w = img.shape[:2]
+            k = max_side / max(h, w)
+            text = rapid.page_text(rapid.run_rapid(cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img))
+            if len(text) >= 20:
+                return text
+        except Exception:
+            pass
     try:
         import pytesseract
         if TESSERACT_CMD:

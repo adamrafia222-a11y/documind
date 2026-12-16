@@ -16,6 +16,7 @@ from . import charts as C
 from . import helpers as H
 from . import theme as T
 from ..inference.calc_verify import verify_calculations
+from ..inference.export import keep_columns
 from .backend import ApiBackend, BackendError
 
 DEFAULT_API_URL = os.getenv("DOCUMIND_API_URL", "http://127.0.0.1:8000")      # where the FastAPI server runs (can be changed on the sign-in page). 127.0.0.1, not "localhost": on Windows
@@ -239,7 +240,7 @@ def result_view(r: dict, data: bytes | None, name: str, key: str, allow_retype: 
         else:
             st.caption("This document type has no cross-checks; see the warnings above.")
     with tabs["CSV row"]:
-        st.dataframe(pd.DataFrame([r["row"]], columns=r.get("columns") or list(r["row"])), hide_index=True)
+        st.dataframe(pd.DataFrame([r["row"]], columns=keep_columns(r.get("columns") or list(r["row"]))), hide_index=True)
     with tabs["JSON"]:
         st.download_button("⬇ this result (JSON)", json.dumps(r, ensure_ascii=False, indent=2), file_name=f"{Path(name).stem}.json", mime="application/json", key=f"{key}_json")
         st.code(json.dumps(r, ensure_ascii=False, indent=2), language="json")

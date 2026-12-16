@@ -35,6 +35,13 @@ def fold(t: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", (t or "").lower()) if not unicodedata.combining(c))
 
 
+def plain(t: str) -> str:
+    """The text without accents, CASE KEPT and the same length (so a match found in it points at the same place of the original). OCR swaps é / ê / è all the time
+    ("Préteur" for "Prêteur", "intéréts" for "intérêts"): the terms are searched in the plain text and read back from the original."""
+    out = "".join(c for ch in t for c in [unicodedata.normalize("NFD", ch)[0]])
+    return out if len(out) == len(t) else t
+
+
 # ---------------------------------------------------------------------------------------------- numbers
 def to_float(text: str) -> float | None:
     """'20,000' / '20 000,50' / '100.000,00' / '1,250.50' / '450' -> float. A comma or a dot followed by exactly three digits is a thousands mark."""
@@ -131,13 +138,14 @@ def _money_fmt(value: float, cur: str) -> str:
 def parse_terms(words: list[dict], width: float, height: float) -> tuple[dict, set]:
     """-> ({class: field}, not_applicable). English and French sentences of a loan contract."""
     fl = _Flat(words)
-    T, F = fl.text, {}
+    orig = fl.text
+    T, F = plain(orig), {}
     I = re.I
 
     def put(name: str, m: re.Match, group: int, raw: str | None = None, value: str | None = None) -> None:
         if name in F:
             return
-        raw = (raw if raw is not None else m.group(group)).strip(" ,.;:()")
+        raw = (raw if raw is not None else orig[m.start(group):m.end(group)]).strip(" ,.;:()")
         f = fl.field(m.start(group), m.end(group), raw, value)
         if f:
             F[name] = f
@@ -157,20 +165,20 @@ def parse_terms(words: list[dict], width: float, height: float) -> tuple[dict, s
         put("contract_date", top[0], 1)
     if bottom:
         put("signing_date", bottom[0], 1)
-    elif m := re.search(rf"fait\s+[àa]\s+[\w\- ]+?,?\s+le\s+({DATE_ANY})", T, I):
+    elif m := re.search(rf"fait\s+\S{{1,2}}\s*:?\s*[\w\- ]+?,?\s+le\s*:?\s*({DATE_ANY})", T, I):
         put("signing_date", m, 1)
-    if m := re.search(r"fait\s+[àa]\s+([A-ZÉ][\w\-]+(?:\s+[A-ZÉ][\w\-]+)?)\s*,?\s+le\b", T):
+    if m := re.search(r"(?i:fait)\s+\S{1,2}\s*:?\s*([A-ZÉ][\w\-]+(?:\s+[A-ZÉ][\w\-]+)?)\s*,?\s+(?i:le)\b", T):
         put("place", m, 1)
 
     # parties: "The Lender: Ahmed El Mansouri, holder of ID card n° ..." / "Le prêteur : M. ..., titulaire de la CIN ..."
-    lender = re.search(rf"\b(?i:(?:the\s+)?lender)\s*:\s*{_PERSON}{_PERSON_END}|\b(?i:le\s+pr[êe]teur)\s*:?\s*{_PERSON}{_PERSON_END}", T)         # names: capitals matter
+    lender = re.search(rf"\b(?i:(?:the\s+)?lender)\s*:\s*{_PERSON}{_PERSON_END}|\b(?i:le\s+pr[êeéè]teur)\s*:?\s*{_PERSON}{_PERSON_END}", T)         # names: capitals matter
     borrower = re.search(rf"\b(?i:(?:the\s+)?borrower)\s*:\s*{_PERSON}{_PERSON_END}|\b(?i:l.?\s*emprunteur)\s*:?\s*{_PERSON}{_PERSON_END}", T)
     for name, m in (("lender_name", lender), ("borrower_name", borrower)):
         if m:
             g = 1 if m.group(1) else 2
             put(name, m, g)
     if "lender_name" not in F or "borrower_name" not in F:                                     # fall back on the signature block: "Name: ... Name: ..."
-        names = list(re.finditer(r"\b(?i:name|nom)\s*:\s*([A-ZÉ][\w'’.\-]+(?:\s+(?:el|al|ben|de)?\s*[A-ZÉ][\w'’.\-]+){0,3})", T))
+        names = list(re.finditer(r"\b(?i:name|full\s+name|nom(?:\s+et\s+pr[ée]noms?|\s+complet)?)\s*:\s*([A-ZÉ][\w'’.\-]+(?:\s+(?!(?i:nom|name|signature|date|cin|adresse|address)\b)(?:el|al|ben|de)?\s*[A-ZÉ][\w'’.\-]+){0,3})", T))
         for name, m in zip(("lender_name", "borrower_name"), names[:2]):
             put(name, m, 1)
     if borrower:
@@ -181,7 +189,19 @@ def parse_terms(words: list[dict], width: float, height: float) -> tuple[dict, s
             if f:
                 F["borrower_id"] = f
         if m := re.search(r"(?:domicil\w+|demeurant|residing|resident)\s+(?:at|[àa]|in)\s+(.{5,140}?)(?=,\s*(?:hereinafter|ci-apr[èe]s|d[ée]nomm|on the|here\s*after|d['’])|\.\s|[;:]|\bArticle\b|$)", seg, I):
-            f = fl.field(seg_start + m.start(1), seg_start + m.end(1), m.group(1).strip(" ,"))
+            f = fl.field(seg_start + m.start(1), seg_start + m.end(1), orig[seg_start + m.start(1): seg_start + m.end(1)].strip(" ,"))
+            if f:
+                F["borrower_address"] = f
+
+    if "borrower_id" not in F or "borrower_address" not in F:                                    # parties side by side (lender | borrower): each label is printed twice, the second one is the borrower's
+        ids = list(re.finditer(r"\b(?:CIN|C\.I\.N\.?|ID|passport|passeport)\s*(?:n[°ºo]\.?)?\s*:\s*([A-Z]{1,2}\s?\d{4,8})", T, I))
+        adr = list(re.finditer(r"\b(?:adresse|address)\s*:\s*(.{5,120}?)(?=\s+(?:(?-i:Le|La|Les|Article|Fait|Entre|Pour|Par|The|This)\b|CIN|C\.I\.N|adresse|address|nom\b|name\b)|$)", T, I))
+        if "borrower_id" not in F and len(ids) >= 2:
+            f = fl.field(ids[1].start(1), ids[1].end(1), ids[1].group(1).replace(" ", ""))
+            if f:
+                F["borrower_id"] = f
+        if "borrower_address" not in F and len(adr) >= 2:
+            f = fl.field(adr[1].start(1), adr[1].end(1), orig[adr[1].start(1):adr[1].end(1)].strip(" ,."))
             if f:
                 F["borrower_address"] = f
 
@@ -196,7 +216,7 @@ def parse_terms(words: list[dict], width: float, height: float) -> tuple[dict, s
             if f:
                 F["amount"] = f
         if wm := re.match(r"\s*\(([^()]{5,140})\)", T[am.end():]):
-            f = fl.field(am.end() + wm.start(1), am.end() + wm.end(1), wm.group(1).strip())
+            f = fl.field(am.end() + wm.start(1), am.end() + wm.end(1), orig[am.end() + wm.start(1): am.end() + wm.end(1)].strip())
             if f:
                 F["amount_words"] = f
 
@@ -219,11 +239,15 @@ def parse_terms(words: list[dict], width: float, height: float) -> tuple[dict, s
         put("first_payment_date", m, 1 if m.group(1) else 2)
     if m := re.search(r"\biban\s*:?\s*([A-Z]{2}\d{2}(?:\s[A-Z0-9]{4}){3,7}(?:\s[A-Z0-9]{1,4})?|[A-Z]{2}\d{2}[A-Z0-9]{10,30})", T, I):
         put("iban", m, 1)
+    elif m := re.search(r"\b((?:MA|FR)\d{2}(?:\s?[A-Z0-9]{4}){4,6}(?:\s?[A-Z0-9]{1,4})?)\b", T):          # "compte du Prêteur n° MA64 6217 8743 ...": an IBAN with no "IBAN" before it
+        put("iban", m, 1)
 
     na = set()
+    if "duration" not in F and re.search(r"en\s+une\s+seule\s+fois|versement\s+unique|paiement\s+unique|single\s+(?:payment|repayment|installment|instalment)|lump[- ]sum|in\s+one\s+(?:payment|go)|au\s+plus\s+tard\s+le|no\s+later\s+than|on\s+or\s+before", T, I):
+        na.add("duration")                                                                        # repaid at one date: "au plus tard le 31/12/2026", "en une seule fois"
     if not re.search(r"monthly|installment|instalment|mensualit|[ée]ch[ée]ances?\s+mensuelles?", T, I):
         na.add("monthly_payment")
-    if not re.search(r"\biban\b|\brib\b|bank\s+(?:transfer|account)|virement|compte\s+bancaire", T, I):
+    if "iban" not in F and not re.search(r"\biban\b|\brib\b|bank\s+(?:transfer|account)|virement|compte\s+bancaire", T, I):
         na.add("iban")
     return F, na
 
@@ -239,11 +263,25 @@ def find_signatures(gray: np.ndarray, words: list[dict]) -> dict:
     bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
     rules = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(25, int(0.08 * W)), 1)))
     bw[cv2.dilate(rules, np.ones((3, 1), np.uint8)) > 0] = 0                                   # underline of the signature
+    frame = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(40, int(5 * lh)))))
+    bw[cv2.dilate(frame, np.ones((1, 3), np.uint8)) > 0] = 0                                   # the vertical edges of the signature card (the drawn box then fits the handwriting)
     printed = [w for w in words if w.get("conf", 0) >= 70 and len(re.sub(r"[^A-Za-zÀ-ÿ]", "", w["text"])) >= 3]
-    labels = [w for w in words if re.fullmatch(r"signature|sign[ée]e?|signatures", fold(w["text"]).strip(":.- "))]
-    heads = [(w, "lender" if fold(w["text"]).strip(":.,") in ("lender", "preteur") else "borrower") for w in words
-             if fold(w["text"]).strip(":.,") in ("lender", "preteur", "borrower", "emprunteur") and w["y0"] > 0.45 * H]
-    out: dict[str, dict] = {}
+    def is_label(w: dict) -> bool:
+        """The word "Signature" as a LABEL (Signature : ____), not inside a sentence ("... à compter de la signature du présent contrat"): no word of the same line just before it,
+        unless a colon follows it."""
+        if not re.fullmatch(r"signature|sign[ée]e?|signatures", fold(w["text"]).strip(":.- ")):
+            return False
+        cy = (w["y0"] + w["y1"]) / 2
+        same_line = [o for o in words if o is not w and abs((o["y0"] + o["y1"]) / 2 - cy) < 0.6 * lh]
+        colon = w["text"].rstrip().endswith(":") or any(o["text"].strip() == ":" and 0 <= o["x0"] - w["x1"] < 1.5 * lh for o in same_line)
+        return colon or not any(0 <= w["x0"] - o["x1"] < 3 * lh for o in same_line)
+    labels = [w for w in words if is_label(w)]
+    heads = []                                                       # THE LENDER / LE PRÊTEUR / THE BORROWER / L'EMPRUNTEUR (L’Emprunteur: any apostrophe, glued or not)
+    for w in words:
+        f = fold(w["text"])
+        if w["y0"] > 0.45 * H and (m := re.search(r"emprunteur|borrower|preteur|lender", f)) and len(re.sub(r"[^a-z]", "", f)) <= len(m.group(0)) + 2:
+            heads.append((w, "borrower" if m.group(0) in ("emprunteur", "borrower") else "lender"))
+    found: list[tuple] = []                                          # (centre x of the label, party, confidence, field)
     for lab in labels:
         cx = (lab["x0"] + lab["x1"]) / 2
         left = cx < W / 2
@@ -259,14 +297,48 @@ def find_signatures(gray: np.ndarray, words: list[dict]) -> dict:
         ys, xs = np.nonzero(reg)
         if xs.max() - xs.min() < 2.5 * lh:
             continue
-        above = [(abs((h["x0"] + h["x1"]) / 2 - cx), who) for h, who in heads if h["y1"] <= lab["y0"] and lab["y0"] - h["y1"] < 0.25 * H]
+        above = [(abs((h["x0"] + h["x1"]) / 2 - cx), who) for h, who in heads
+                 if h["y1"] <= lab["y0"] and lab["y0"] - h["y1"] < 8 * lh and abs((h["x0"] + h["x1"]) / 2 - cx) < 0.3 * W]      # the heading of the same card (just above), not a mention in the text
         who = min(above)[1] if above else ("lender" if left else "borrower")
-        key = f"signature_{who}"
         box = [round(float(x0 + xs.min()), 1), round(float(y0 + ys.min()), 1), round(float(x0 + xs.max()), 1), round(float(y0 + ys.max()), 1)]
         conf = round(min(0.95, 0.5 + n / (30.0 * lh * lh)), 2)
+        found.append((cx, who, conf, {"value": "signed", "raw_text": "", "box_confidence": conf, "bbox": box, "n_boxes": 1, "source": "text"}))
+    if len(found) == 2 and found[0][1] == found[1][1] and abs(found[0][0] - found[1][0]) > 0.25 * W:       # two signatures cannot be the same party's: left = lender, right = borrower
+        found.sort(key=lambda t: t[0])
+        found = [(found[0][0], "lender", found[0][2], found[0][3]), (found[1][0], "borrower", found[1][2], found[1][3])]
+    out: dict[str, dict] = {}
+    for _, who, conf, field in found:
+        key = f"signature_{who}"
         if key not in out or conf > out[key]["box_confidence"]:
-            out[key] = {"value": "signed", "raw_text": "", "box_confidence": conf, "bbox": box, "n_boxes": 1, "source": "text"}
+            out[key] = field
+    if len(out) < 2:                                                  # a party still without signature: framed boxes under the headings, no "Signature :" label at all
+        for key, field in _ink_signatures(bw, words, lh, W, H, set(out)).items():
+            out.setdefault(key, field)
     return out
+
+
+def _ink_signatures(bw: np.ndarray, words: list[dict], lh: float, W: int, H: int, have: set) -> dict:
+    """Handwriting in the lower part of the page, for the parties not found yet: what is left of the ink once the printed words, the ruled lines / card edges (already
+    removed from `bw`) and the solid bars are taken away, and that is as wide and as tall as a signature (cursive writing is 2 lines high or more, a printed line is not).
+    The left half of the page is the lender's, the right half the borrower's."""
+    ink = bw.copy()
+    ink[: int(0.6 * H)] = 0                                           # the signatures are at the bottom
+    for w in words:
+        if w.get("conf", 0) >= 60 and len(re.sub(r"[^A-Za-zÀ-ÿ0-9]", "", w["text"])) >= 2:
+            ink[max(0, int(w["y0"]) - 2): int(w["y1"]) + 3, max(0, int(w["x0"]) - 2): int(w["x1"]) + 3] = 0
+    k = lambda v: max(3, int(v) | 1)
+    lab = cv2.connectedComponentsWithStats(cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k(1.6 * lh), k(1.0 * lh)))), connectivity=8)
+    best: dict[str, tuple] = {}
+    for i in range(1, lab[0]):
+        x, y, bw_, bh, _ = (int(v) for v in lab[2][i])
+        px = int(np.count_nonzero(ink[y: y + bh, x: x + bw_][lab[1][y: y + bh, x: x + bw_] == i]))
+        if bw_ < 3 * lh or bh < 1.8 * lh or bw_ > 0.6 * W or px < 1.5 * lh * lh or px / float(bw_ * bh) > 0.4:     # too small / too short / too wide / a solid bar
+            continue
+        who = "lender" if x + bw_ / 2 < W / 2 else "borrower"
+        if f"signature_{who}" not in have and (who not in best or px > best[who][0]):
+            best[who] = (px, [float(x), float(y), float(x + bw_), float(y + bh)])
+    return {f"signature_{who}": {"value": "signed", "raw_text": "", "box_confidence": round(min(0.9, 0.45 + px / (40.0 * lh * lh)), 2), "bbox": [round(v, 1) for v in box],
+                                 "n_boxes": 1, "source": "text"} for who, (px, box) in best.items()}
 
 
 # ---------------------------------------------------------------------------------------------- entry point
