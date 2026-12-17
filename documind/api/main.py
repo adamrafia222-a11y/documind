@@ -3,6 +3,7 @@ The Streamlit app (streamlit_app.py) is the front end and uses only this API."""
 from __future__ import annotations
 
 import io
+import threading
 import time
 import zipfile
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from contextlib import asynccontextmanager
 import psycopg
 import psycopg_pool
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -54,9 +56,13 @@ async def read_upload(f: UploadFile) -> bytes:
     return data
 
 
+_extract_lock = threading.Lock()       # one document at a time: the models are shared
+
+
 def _run(data: bytes, filename: str, doc_type: str) -> dict:
     try:
-        return _service.extract(data, filename, doc_type)
+        with _extract_lock:
+            return _service.extract(data, filename, doc_type)
     except ModelNotFound as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 
@@ -103,7 +109,7 @@ async def extract(file: UploadFile = File(...), format: str = Query("json", patt
     data = await read_upload(file)
     t0 = time.perf_counter()
     try:
-        result = _run(data, file.filename or "document", doc_type)
+        result = await run_in_threadpool(_run, data, file.filename or "document", doc_type)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     accounts.save_history(user, result, int((time.perf_counter() - t0) * 1000), data)
@@ -121,7 +127,7 @@ async def extract_batch(files: list[UploadFile] = File(...), format: str = Query
     results, errors = [], []
     for f in files:
         try:
-            results.append(_run(await read_upload(f), f.filename or "document", doc_type))
+            results.append(await run_in_threadpool(_run, await read_upload(f), f.filename or "document", doc_type))
         except (ValueError, HTTPException) as exc:
             errors.append({"file": f.filename, "error": getattr(exc, "detail", str(exc))})
     counts: dict[str, int] = {}

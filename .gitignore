@@ -12,3 +12,6 @@ reports/*
 # n8n: the documents dropped in the inbox and the CSV files it writes stay local
 n8n/files/inbox/*
 n8n/files/out/*/*
+# keep the empty folders n8n needs (the Write File node does not create them)
+!n8n/files/inbox/.gitkeep
+!n8n/files/out/*/.gitkeep

@@ -42,3 +42,19 @@ def test_a_wrong_reading_still_raises_the_mismatch_warning():
     r = cheques.interpret(got)
     assert r["checks"]["amount_match"] is False
     assert any(w["code"] == "amount_mismatch" and "35,500.60" in w["message"] for w in r["warnings"])
+
+
+@pytest.mark.parametrize("text", [
+    "pavez contrece cheque . Mille cing cent dirhams seulement ...",          # real readings of the handwriting model
+    "pavez contrececreque . Mille cing cent dirhams seulement ... .",
+    "Payez contre ce ch\u00e8que Mille cinq cent dirhams seulement",
+    "Payez contre ce ch\u00e8que non endossable Mille cinq cent dirhams",
+])
+def test_printed_sentence_before_the_amount_is_ignored(text):
+    assert cheques.words_to_number(text) == (1500, 0, "MAD")
+
+
+def test_text_without_the_printed_sentence_is_left_alone():
+    for t in ("Mille cinq cent dirhams", "Cent dirhams", "Trente-cinq mille dirhams", "One Hundred Pounds Only"):
+        assert cheques.strip_printed_label(t) == t
+

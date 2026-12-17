@@ -68,6 +68,22 @@ def _snap(tok: str) -> str | None:
     return m[0] if m else None
 
 
+# The sentence printed before the handwritten amount. The box often includes it, and the recognizers then read "Payez contre ce chèque Mille cinq cents ...":
+# a CORRECT reading that no parser understood. Compared on joined letters, so OCR slips ("pavez contrece cheque") still match.
+_PRINTED_LABELS = ("payezcontrececheque", "payezcontrecechequenonendossable", "contrececheque", "payezcontrecechequelasommede", "lasommede")
+
+
+def strip_printed_label(text: str) -> str:
+    """'pavez contrece cheque . Mille cing cent dirhams' -> 'Mille cing cent dirhams'. The text is returned unchanged when it does not start with a label."""
+    letters, best = "", None
+    for m in list(re.finditer(r"[^\W\d_]+", text or ""))[:9]:
+        letters += "".join(c for c in unicodedata.normalize("NFKD", m.group().lower()) if not unicodedata.combining(c))
+        score = max(difflib.SequenceMatcher(None, letters, label).ratio() for label in _PRINTED_LABELS)
+        if score >= 0.8 and (best is None or score >= best[0]):
+            best = (score, m.end())
+    return text if best is None else re.sub(r"^[\W_]+", "", text[best[1]:])
+
+
 def _words_to_int(tokens: list[str]) -> int | None:
     total = cur = 0
     prev = ""
@@ -97,7 +113,7 @@ def words_to_number(text: str) -> tuple[int, int, str] | None:
     """French amount in words (up to 999 999 999) -> (units, cents, currency 'MAD' / 'EUR' / '') or None when it cannot be understood.
     'Mille deux cent trente dirhams et cinquante centimes' -> (1230, 50, 'MAD')."""
     toks = []
-    for w in _norm(text or ""):
+    for w in _norm(strip_printed_label(text or "")):
         s = _snap(w)
         if s is None:
             if w in _FILLER or difflib.get_close_matches(w, _FILLER, n=1, cutoff=0.75):      # "seulement" (or the OCR's "seulemert"): no value, skip it
@@ -420,6 +436,9 @@ def extract_cheque_bytes(data: bytes, filename: str = "cheque", conf: float = 0.
             logging.getLogger("documind").exception("cheque layout reading failed")
             notes.append({"code": "layout_failed", "message": f"The second reading of the cheque (date, payee, amounts found from the page layout) failed: {type(exc).__name__}: {str(exc)[:200]}"})   # ... but say it
     got = reconcile_amounts(img, got)
+    if aw := got.get("amount_words"):                              # keep the handwritten words only: no printed sentence before, no trailing dots
+        clean = lambda t: strip_printed_label(t or "").rstrip(" .…_-")
+        got["amount_words"] = {**aw, "value": clean(aw["value"]), "raw_text": clean(aw["raw_text"])}
     res = interpret(got)
     from ..ocr import handwriting
     if w := handwriting.unavailable_warning():                    # say it in the result: otherwise "the handwritten date is not detected" has no visible reason
