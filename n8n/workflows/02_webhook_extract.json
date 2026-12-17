@@ -1,0 +1,140 @@
+{
+  "name": "DocuMind - webhook extract",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "documind",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c6bdc657-4bc4-508d-9b26-18a21ee7b27d",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "webhookId": "6e80b042-1041-587a-9530-ef2abd31583b"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/extract",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "format",
+              "value": "json"
+            },
+            {
+              "name": "doc_type",
+              "value": "auto"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "file"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "507479a3-43b3-58ff-8801-7df417ecb0fd",
+      "name": "DocuMind /extract",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        200
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "documind-token",
+          "name": "DocuMind API token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $json;\nconst fields = r.fields || [];\nconst warnings = r.warnings || [];\nconst avg = fields.length ? fields.reduce((s, f) => s + (f.confidence || 0), 0) / fields.length : 0;\nconst needsReview = warnings.length > 0 || avg < 0.85;\nconst docType = r.doc_type || 'invoice';\nconst row = r.row || {};\nconst dropped = ['GST', 'GSTIN', 'GSTIN_BUYER', 'GSTIN_SELLER'];\nconst cols = (r.columns || Object.keys(row)).filter(c => !dropped.includes(String(c).toUpperCase()));\nconst esc = v => { const s = String(v == null ? '' : v); return /[\",\\n;]/.test(s) ? '\"' + s.replace(/\"/g, '\"\"') + '\"' : s; };\nconst csv = cols.join(',') + '\\n' + cols.map(c => esc(row[c])).join(',') + '\\n';\nconst base = String(r.file || 'document').replace(/\\.[^.]+$/, '').replace(/[^\\w.-]+/g, '_');\nconst summary = {\n  file: r.file, doc_type: docType, avg_confidence: Math.round(avg * 100) / 100,\n  needs_review: needsReview, reasons: warnings.slice(0, 5).map(w => (w && (w.message || w.code)) || String(w)), row,\n};\n\nreturn { json: { ...summary, csv } };"
+      },
+      "id": "9e50f039-e141-50cf-ba14-a1ee8a6fbc1f",
+      "name": "Summarize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "9992c455-6684-5174-be8b-686680b0ce26",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "DocuMind /extract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DocuMind /extract": {
+      "main": [
+        [
+          {
+            "node": "Summarize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

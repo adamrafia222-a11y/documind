@@ -8,3 +8,7 @@ data/toy/*
 models/*
 reports/*
 !**/.gitkeep
+
+# n8n: the documents dropped in the inbox and the CSV files it writes stay local
+n8n/files/inbox/*
+n8n/files/out/*/*

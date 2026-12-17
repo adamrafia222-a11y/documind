@@ -1,5 +1,6 @@
-# PostgreSQL for DocuMind (accounts, sessions, history).     docker compose up -d
-# The default DATABASE_URL of the project (documind/config.py and .env.example) points here: nothing else to configure.
+# PostgreSQL for DocuMind (accounts, sessions, history) + n8n (automation).     docker compose up -d
+# The default DATABASE_URL of the project (documind/config.py and .env.example) points to the database: nothing else to configure.
+# n8n: http://localhost:5678 - the workflows to import are in n8n/workflows/, the how-to is in n8n/README.md.
 services:
   db:
     image: postgres:16
@@ -19,5 +20,23 @@ services:
       timeout: 3s
       retries: 10
 
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3.4.1   # pinned on purpose: `latest` can move to a new major version
+    container_name: documind-n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"              # only this computer; the webhook uses the stored API token
+    environment:
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-Africa/Casablanca}
+      TZ: ${GENERIC_TIMEZONE:-Africa/Casablanca}
+      NODES_EXCLUDE: "[]"                  # the "Local File Trigger" node is disabled by default since n8n 2.0
+      N8N_RESTRICT_FILE_ACCESS_TO: /data   # n8n may only read / write in this folder (= ./n8n/files)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # the FastAPI server runs on the host (models, Tesseract, GPU): n8n reaches it at http://host.docker.internal:8000
+    volumes:
+      - n8n-data:/home/node/.n8n
+      - ./n8n/files:/data
+
 volumes:
   documind-pgdata:
+  n8n-data:

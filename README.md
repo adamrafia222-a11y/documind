@@ -29,3 +29,8 @@ python -m pytest -q tests/unit/test_table_columns.py -k headerless    # one file
 | `test_ui_theme.py`, `test_ui_charts.py` | the HTML / CSS the Streamlit pages draw |
 
 The optional dependency of a test is skipped, not failed, when it is missing (Tesseract, PyMuPDF, a font, PostgreSQL).
+
+
+## n8n automation
+
+The project includes an optional n8n service and an importable OCR webhook workflow. Start it with `docker compose up -d n8n` (and PostgreSQL with `docker compose up -d db`), then follow [`n8n/README.md`](n8n/README.md) to import the workflow. The workflow accepts a document upload, calls the existing DocuMind `/extract` endpoint, and returns the OCR result.

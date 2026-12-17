@@ -50,6 +50,8 @@ _UNITS = {"zero": 0, "un": 1, "une": 1, "deux": 2, "trois": 3, "quatre": 4, "cin
 _CURRENCY = {"dirham": "MAD", "dirhams": "MAD", "euro": "EUR", "euros": "EUR"}
 _CENTIME = {"centime", "centimes"}
 _VOCAB = list(_UNITS) + ["cent", "cents", "mille", "million", "millions", "et", "de"] + list(_CURRENCY) + list(_CENTIME)
+# Words a cheque adds after the amount ("Mille cinq cents dirhams SEULEMENT", "... exactement"): they carry no value and must not make the whole line unreadable.
+_FILLER = ["seulement", "uniquement", "exactement", "seul", "seule"]
 
 
 def _norm(text: str) -> list[str]:
@@ -98,6 +100,8 @@ def words_to_number(text: str) -> tuple[int, int, str] | None:
     for w in _norm(text or ""):
         s = _snap(w)
         if s is None:
+            if w in _FILLER or difflib.get_close_matches(w, _FILLER, n=1, cutoff=0.75):      # "seulement" (or the OCR's "seulemert"): no value, skip it
+                continue
             return None
         toks.append(s)
     if not toks:

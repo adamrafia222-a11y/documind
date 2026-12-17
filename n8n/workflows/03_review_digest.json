@@ -1,0 +1,137 @@
+{
+  "name": "DocuMind - review digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "f72f12c0-8f37-5836-9093-1ef0ded8ec24",
+      "name": "Weekdays 9:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:8000/review",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "pending"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "78b5b721-1633-5189-aaa7-52e54b5685d6",
+      "name": "DocuMind /review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        200
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "documind-token",
+          "name": "DocuMind API token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const items = $input.first().json.items || [];\nif (!items.length) return [];\nconst lines = items.slice(0, 20).map(i => `#${i.id} ${i.file} (${i.doc_type}, confidence ${Number(i.conf).toFixed(2)})` + ((i.reasons || []).length ? ' - ' + i.reasons.join('; ') : ''));\nconst more = items.length > 20 ? `\\n... and ${items.length - 20} more` : '';\nreturn [{ json: { count: items.length, text: `${items.length} document(s) are waiting in the DocuMind Review queue:\\n\\n` + lines.join('\\n') + more } }];"
+      },
+      "id": "2da46958-27f8-521c-8f4e-40e11f7ed8e9",
+      "name": "Build digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "documind@localhost",
+        "toEmail": "you@example.com",
+        "subject": "=DocuMind: {{ $json.count }} document(s) to review",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {}
+      },
+      "id": "c3525b95-0a68-5ba2-b85c-1a21cbe083ea",
+      "name": "Email: digest",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        720,
+        200
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "documind-smtp",
+          "name": "DocuMind SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Weekdays 9:00": {
+      "main": [
+        [
+          {
+            "node": "DocuMind /review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DocuMind /review": {
+      "main": [
+        [
+          {
+            "node": "Build digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build digest": {
+      "main": [
+        [
+          {
+            "node": "Email: digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
